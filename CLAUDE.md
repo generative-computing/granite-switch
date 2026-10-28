@@ -521,6 +521,7 @@ This repo uses [pre-commit](https://pre-commit.com/) (ruff, hygiene hooks, SPDX-
 - `docs/AUDIO.md` - Audio input (ASR cascade)
 - `docs/DECISION_ADAPTERS.md` - Decision adapters on vLLM's (>=0.32) `/v1/systemone` (io.yaml `decision:` block, compose, stamp)
 - `docs/CICD.md` - Pre-commit hooks and CI setup
+- `docs/AGENT_RACE.md` - Agent race page: granite-switch SR against stock vLLM LoRA, agents switching adapters
 
 ## Git Workflow
 
