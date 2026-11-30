@@ -30,8 +30,7 @@ Boots vLLM IN-PROCESS (this package, unlike ``tests/vllm/``, does not keep CUDA
 out of the parent process). Reuses the checkpoint composed by the HF real-checkpoint module
 via ``GRANITE_SWITCH_E2E_DIR``, so it costs an engine boot, not a compose.
 
-Markers: slow + requires_model + gpu + release, and skipped unless
-``GRANITE_SWITCH_E2E_MODELS=1``.
+Markers: slow + requires_model + gpu + release (run with ``pytest -m release``).
 """
 
 import gc
@@ -43,13 +42,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.requires_model,
     pytest.mark.gpu,
-    # Real composed checkpoint; the release suite sets GRANITE_SWITCH_E2E_MODELS=1
-    # so the gate below opens.
     pytest.mark.release,
-    pytest.mark.skipif(
-        os.environ.get("GRANITE_SWITCH_E2E_MODELS") != "1",
-        reason="composes/loads a real ~3B checkpoint; set GRANITE_SWITCH_E2E_MODELS=1",
-    ),
 ]
 
 MAX_NEW_TOKENS = 16

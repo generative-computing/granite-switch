@@ -30,9 +30,8 @@ token, and that changes the routing shape:
     aLoRA:   user1 ... assistant1 ... user2 <tok> ... [gen]
     routing:   0    0      0      0     0     1   1    1      base, then adapter
 
-Heavy: marked slow / requires_model / gpu / release, and skipped unless
-``GRANITE_SWITCH_E2E_MODELS=1`` is set (composing downloads the base model +
-adapters).
+Heavy: marked slow / requires_model / gpu / release, so it runs only under
+``pytest -m release`` (composing downloads the base model + adapters).
 """
 
 import gc
@@ -48,13 +47,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.requires_model,
     pytest.mark.gpu,
-    # Real composed checkpoint; the release suite sets GRANITE_SWITCH_E2E_MODELS=1
-    # so the gate below opens.
     pytest.mark.release,
-    pytest.mark.skipif(
-        os.environ.get("GRANITE_SWITCH_E2E_MODELS") != "1",
-        reason="composes real ~3B checkpoints; set GRANITE_SWITCH_E2E_MODELS=1",
-    ),
 ]
 
 BASE_MODEL = "ibm-granite/granite-4.1-3b"
@@ -659,6 +652,15 @@ class TestTwoALoRAsInOneSequence:
 class TestMixed:
     """With no --technology-filter, each adapter must keep its own technology's
     placement and routing shape."""
+
+    def test_checkpoint_is_mixed(self, mixed_model):
+        """The tests below skip a missing technology, so this one fails on it:
+        a checkpoint that silently lost LoRA or aLoRA must not pass as mixed."""
+        _model, _config, tok = mixed_model
+        kinds = set(_template_types(tok).values())
+        assert kinds == {"lora", "alora"}, (
+            f"multi-mixed must hold both LoRA and aLoRA adapters; got {kinds}"
+        )
 
     def test_unfiltered_compose_prefers_alora(self, mixed_model):
         """Discovery prefers aLoRA for dual-published adapters, by design.

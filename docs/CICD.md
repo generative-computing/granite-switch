@@ -249,10 +249,9 @@ behind its Hub repo.
 - `tests/composer/test_selective_download.py::TestRealHubMetadata`: the published
   adapter repos' layout, against the live Hub.
 - `tests/hf/test_quantization.py`: the quantization libraries on a real
-  checkpoint. Its `GRANITE_SWITCH_E2E_MODELS=1` gate is opened by
-  `tests/conftest.py` whenever `-m` selects `release`.
+  checkpoint.
 - The MultiSwitch real-checkpoint tests, which compose a real `granite-4.1-3b`
-  with real adapter libraries and share the same gate:
+  with real adapter libraries:
   `tests/hf/test_multi_switch_real_checkpoint.py`,
   `tests/integration/test_multi_switch_vllm_generate.py`,
   `tests/integration/test_multi_switch_serving_e2e.py`,

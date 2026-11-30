@@ -19,7 +19,7 @@ one past the last control id — which is why the trigger is
 ``--switch-type multi --enable-audio`` and not multi alone.
 
 Why nothing caught it: every test that runs a real ``compose --switch-type
-multi`` is gated behind ``GRANITE_SWITCH_E2E_MODELS=1``, which CI never sets, and
+multi`` was gated behind an opt-in env var that CI never set, and
 none of them passes ``--enable-audio`` anyway. These tests are deliberately
 CPU-only and ungated so the intersection is covered on every run.
 """

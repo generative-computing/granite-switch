@@ -307,8 +307,8 @@ def refresh_switch_control_lut(model) -> bool:
     specific to ``--enable-audio`` rather than universal.
 
     Extracted from ``build()`` so the rebuild can be tested without composing a
-    real checkpoint (the real audio-compose tests are gated behind
-    ``GRANITE_SWITCH_E2E_MODELS=1``, unset in CI).
+    real checkpoint (the real audio-compose tests run only in the
+    release tier, not on PRs).
 
     Args:
         model: Composed model, after ``resize_token_embeddings``.

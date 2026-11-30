@@ -71,13 +71,7 @@ pytestmark = [
         _visible_cuda_device_count() < 2,
         reason="requires at least 2 visible CUDA GPUs",
     ),
-    # Real composed checkpoint; the release suite sets GRANITE_SWITCH_E2E_MODELS=1
-    # so the gate below opens.
     pytest.mark.release,
-    pytest.mark.skipif(
-        os.environ.get("GRANITE_SWITCH_E2E_MODELS") != "1",
-        reason="composes a real ~3B checkpoint; set GRANITE_SWITCH_E2E_MODELS=1",
-    ),
 ]
 
 
