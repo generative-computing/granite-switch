@@ -5,12 +5,15 @@
 ### New
 
 - **vLLM 0.31 and 0.32 support.** The `vllm` extra now accepts vLLM 0.26 through 0.32.
-- **`/v1/systemone` decisions.** On vLLM 0.32, decision adapters are served on vLLM's
-  structured-decisions endpoint, `/v1/systemone`. Compose with
-  `--decision-adapter NAME`, or enable it on an existing checkpoint with
-  `python -m granite_switch.composer.decision_config`. See
+- **`/v1/systemone` structured decisions (vLLM 0.32).** Any embedded adapter that answers
+  a labelled question with a single token, such as the Granite Switch decision adapter, can
+  be served on vLLM's `/v1/systemone` endpoint. Declare how it is asked in a `decision:`
+  block in its `io.yaml`, then compose with `--decision-adapter NAME`, or enable it on an
+  existing checkpoint with `python -m granite_switch.composer.decision_config`. See
   [DECISION_ADAPTERS.md](DECISION_ADAPTERS.md).
-- **Probe adapters.** Adapter libraries can declare `kind: probe` classifier slots.
+- **Activation probe slots.** An adapter library can declare `kind: probe` slots: a
+  lightweight classifier head, fired by a control token, that answers with a label word.
+  See [Activation Probe Slots](../tutorials/guides/activation_probe_slots.md).
 - **Pinned and bundled ASR.** Composed checkpoints now record the ASR model and its
   revision. `--asr-revision` pins a specific revision, and `--bundle-asr` ships the ASR
   weights inside the checkpoint, for serving without Hub access.
