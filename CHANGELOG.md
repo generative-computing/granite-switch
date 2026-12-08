@@ -41,6 +41,10 @@ This project uses [semantic versioning](https://semver.org/).
   user header, where PEFT and vLLM aLoRA activate it. The composer put its
   control token before the generation prompt, one turn late. granite_format
   templates only.
+- Composing an aLoRA whose invocation contains other chat-template markup (e.g.
+  the system header, part of a header, or a header followed by text) now fails
+  with an error. Such an adapter composed without complaint and activated at the
+  generation prompt, not where PEFT and vLLM aLoRA activate it.
 
 ## [0.1.0] — MVP
 

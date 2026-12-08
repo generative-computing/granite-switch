@@ -478,6 +478,8 @@ role header (around the loop; only composed in for such an adapter)
 
 A user-role-header trigger is template markup, never message content, so pass 1 cannot find it, and the fallback would switch the adapter on at the assistant header, one turn later than it was trained. The role-header placement follows the rendered text rather than the message roles. That is what PEFT matches too: the header inside a message's content tokenizes to the same special tokens.
 
+Any other aLoRA trigger that contains template markup is rejected when the model is composed. This covers another role's header, part of a header, a header followed by text, and a sequence across a turn boundary. Such a trigger is never found in message content, so it would silently take the fallback and switch on at the generation prompt. The three supported forms are text inside the last user message, the user role header, and the start of the assistant generation prompt.
+
 ### Why a rendered aLoRA reads `<|unc|>certainty>`
 
 The runtime swap replaces the control token's embedding with the *first invocation token's* embedding. So the text emitted after the control token must omit that first unit, or the stream carries it twice -- an out-of-distribution pattern at exactly the swap site:

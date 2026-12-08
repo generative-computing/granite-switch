@@ -71,6 +71,13 @@ class TemplateFormat:
         user_role_header: The rendered header that opens a user turn. An aLoRA
             whose decoded ``alora_invocation_tokens`` equal it is activated at
             the role header itself (see :data:`ALORA_SITE_ROLE_HEADER`).
+        assistant_role_header: The rendered header that opens the assistant
+            turn, i.e. the start of the generation prompt, where the ALoRA
+            fallback places the control token.
+        markup_markers: The template's control strings (role open / close,
+            end of turn). An aLoRA invocation containing one is template markup
+            rather than message content (see
+            :func:`_alora_markup_invocation_is_placeable`).
     """
 
     name: str
@@ -82,6 +89,8 @@ class TemplateFormat:
     user_role_anchor_re: str
     ns_merge_last: bool
     user_role_header: str
+    assistant_role_header: str
+    markup_markers: tuple[str, ...]
 
 
 _GRANITE_FORMAT = TemplateFormat(
@@ -96,6 +105,8 @@ _GRANITE_FORMAT = TemplateFormat(
     user_role_anchor_re=r"(\{%- if \(message\.role == 'user'\) or)",
     ns_merge_last=False,
     user_role_header="<|start_of_role|>user<|end_of_role|>",
+    assistant_role_header="<|start_of_role|>assistant<|end_of_role|>",
+    markup_markers=("<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"),
 )
 
 _CHATML_FORMAT = TemplateFormat(
@@ -116,6 +127,8 @@ _CHATML_FORMAT = TemplateFormat(
     user_role_anchor_re=r"(\{%- elif message\.role == \"user\" or)",
     ns_merge_last=True,
     user_role_header="<|im_start|>user\n",
+    assistant_role_header="<|im_start|>assistant\n",
+    markup_markers=("<|im_start|>", "<|im_end|>"),
 )
 
 
@@ -170,6 +183,33 @@ ANCHOR_MODE_PROBE = "probe"
 #: the message loop, then replaces the role marker of that last header with the
 #: control token (see :func:`_wrap_message_loop_for_role_header_alora`).
 ALORA_SITE_ROLE_HEADER = "role_header"
+
+
+def _alora_markup_invocation_is_placeable(
+    invocation_text: str, fmt: TemplateFormat
+) -> bool:
+    """Whether the composed template can place an aLoRA with this invocation.
+
+    PEFT and vLLM aLoRA activate at the last occurrence of the invocation
+    sequence. The composed template puts the control token there for three
+    kinds of invocation: text inside the last user message (Pass 1/2; contains
+    no template markup), the user role header (:data:`ALORA_SITE_ROLE_HEADER`),
+    and the start of the assistant generation prompt (the fallback, which
+    replaces the generation prompt's role-open marker). Any other invocation
+    containing template markup -- another role's header, part of a header, a
+    header followed by text, or a sequence across a turn boundary -- is never
+    found in message content, so it would silently take the fallback and
+    activate at the generation prompt instead.
+    """
+    if not any(marker in invocation_text for marker in fmt.markup_markers):
+        return True
+    if invocation_text == fmt.user_role_header:
+        return True
+    generation_prompt = fmt.assistant_role_header
+    return invocation_text.startswith(fmt.role_open_marker) and (
+        generation_prompt.startswith(invocation_text)
+        or invocation_text.startswith(generation_prompt)
+    )
 
 
 def _load_alora_invocation_token_ids(adapter_path: str) -> list[int]:
@@ -1619,6 +1659,20 @@ def configure_chat_template(
             if mode == ANCHOR_MODE_SR:
                 sr_anchors.add(anchor_text)
             else:
+                if not _alora_markup_invocation_is_placeable(anchor_text, fmt):
+                    raise ValueError(
+                        f"Adapter '{adapter_name}' at {adapter_path} has "
+                        f"alora_invocation_tokens that decode to {anchor_text!r}, "
+                        f"which contains chat-template markup the composer cannot "
+                        f"place. Supported aLoRA invocations are text inside the "
+                        f"last user message (e.g. '### DECISION'), the user role "
+                        f"header {fmt.user_role_header!r}, or the start of the "
+                        f"assistant generation prompt "
+                        f"{fmt.assistant_role_header!r}. Any other markup would "
+                        f"activate the adapter at the generation prompt instead "
+                        f"of where PEFT / vLLM aLoRA activate it (the last "
+                        f"occurrence of the invocation)."
+                    )
                 entry["invocation_text"] = anchor_text
                 # Chars the first invocation token spans; Pass 2 drops exactly
                 # these from the tail so the runtime embedding swap does not

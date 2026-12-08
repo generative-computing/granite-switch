@@ -828,6 +828,63 @@ class TestRoleHeaderAloraPlacement:
                 configure_chat_template(tokenizer, [("/path/a", "router", "alora")])
 
 
+class TestMarkupInvocationCheck:
+    """An aLoRA invocation that contains chat-template markup can be placed
+    only when it is the user role header or the start of the assistant
+    generation prompt. Any other markup is never found in message content and
+    would silently take the generation-prompt fallback, so composing it fails
+    loudly instead. Invocations without markup are unaffected."""
+
+    @staticmethod
+    def _compose(template, invocation_text):
+        with patch(_PATCH_TARGET, return_value=invocation_text):
+            tokenizer = _MarkerTokenizer(chat_template=template)
+            configure_chat_template(tokenizer, [("/path/a", "router", "alora")])
+        return tokenizer
+
+    @pytest.mark.parametrize(
+        "invocation_text",
+        [
+            "<|start_of_role|>system<|end_of_role|>",  # another role's header
+            "<|start_of_role|>user",  # part of the user header
+            "<|end_of_role|>",  # role close marker alone
+            "<|start_of_role|>user<|end_of_role|>### DECISION",  # header + text
+            "<|end_of_text|>\n<|start_of_role|>user<|end_of_role|>",  # turn boundary
+        ],
+    )
+    def test_granite_unplaceable_markup_rejected(self, invocation_text):
+        with pytest.raises(ValueError, match="chat-template markup"):
+            self._compose(_GRANITE_TEMPLATE, invocation_text)
+
+    @pytest.mark.parametrize(
+        "invocation_text",
+        ["<|im_start|>system\n", "<|im_end|>\n<|im_start|>user\n"],
+    )
+    def test_chatml_unplaceable_markup_rejected(self, invocation_text):
+        with pytest.raises(ValueError, match="chat-template markup"):
+            self._compose(_CHATML_TEMPLATE, invocation_text)
+
+    @pytest.mark.parametrize(
+        "invocation_text",
+        [
+            "<guardian>",  # in-content text, no markup
+            "<|start_of_role|>assistant<|end_of_role|>",  # generation prompt
+            "<|start_of_role|>",  # a prefix of the generation prompt
+            "<|start_of_role|>user<|end_of_role|>",  # role-header placement
+        ],
+    )
+    def test_granite_placeable_invocations_compose(self, invocation_text):
+        tokenizer = self._compose(_GRANITE_TEMPLATE, invocation_text)
+        assert "<|router|>" in tokenizer.chat_template
+
+    @pytest.mark.parametrize(
+        "invocation_text", ["<guardian>", "<|im_start|>assistant\n"]
+    )
+    def test_chatml_placeable_invocations_compose(self, invocation_text):
+        tokenizer = self._compose(_CHATML_TEMPLATE, invocation_text)
+        assert "<|router|>" in tokenizer.chat_template
+
+
 # ---------------------------------------------------------------------------
 # ChatML (Granite 4.2) render-level tests
 # ---------------------------------------------------------------------------
