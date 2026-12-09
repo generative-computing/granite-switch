@@ -1,0 +1,681 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Adapter Benchmark — launched via /benchmark (benchmark-command.yaml), and runs on
+# the self-hosted GPU runner. Measures one commit with the adapter benchmark (in
+# the runner's image; the repo under test carries none of it) for one base model,
+# once per vLLM leg, and records the results on the internal dashboard.
+#
+# COPIED INTO the repos under test from the GPU runner's repository, by its
+# deploy/deploy_workflow.sh, like gpu-tests.yaml; edit it there.
+#
+# Built like gpu-tests.yaml, and for the same reasons:
+#   1. Runs on our GPUs — `runs-on: [self-hosted, gpu]`; the listener submits the
+#      measurement as a job on the GPU cluster.
+#   2. Maintainer-only — `workflow_dispatch` only, and /opt/gsw/check_role.sh
+#      first, which a pull request cannot edit.
+#   3. Legs — one per vLLM line, from the tested commit's own pyproject.toml
+#      (/opt/gsw/derive_legs.py: the `dev` and `dev-latest` dependency groups,
+#      one leg when both pin the same minor). Each leg installs that group, and is
+#      a row of its own on the dashboard.
+#   4. Nothing internal reaches this PUBLIC log, and no raw score does either. The
+#      results go to the dashboard only (its address comes from GSW_DASHBOARD_URL
+#      on the runner, as for the GPU runs). Published here, per model and leg: a
+#      commit status and a sticky comment with the outcome and the cell counts,
+#      and the regression report -- each adapter's gain ratio and each speedup,
+#      relative values only -- with a commit status of its own.
+#   5. A run of its own on the dashboard, as each GPU test leg has: its status,
+#      pod and log while it runs, on the "Benchmark runs" page. The listener's
+#      archive_run.sh reports it, to /api/benchmark/runs (GSW_RUNS_API), and
+#      ship_benchmark_log.sh sends the pod log as it grows.
+#
+# MODES (the `mode` input; /benchmark and the dashboard's MCP launch_benchmark
+# start it). Every one is the team's launcher, launch.py, on the benchmark's
+# harness, both in the runner's image (ADAPTER_BENCH_DIR below):
+#   bench              a commit, one job per vLLM leg (`leg`: one only)   default
+#   reference          the model's HF + PEFT and Base columns, one job
+#   rescore            score saved answers again, one job
+#   release-stage      fetch a Hugging Face release (`release`) onto the volume
+#   release-bench      benchmark that release as published
+#   release-reference  its HF + PEFT and Base columns
+# `only` runs some cells, and `limit` makes a smoke: N rows per set, never
+# recorded. `cos_path` (bench) runs a checkpoint already composed, on the storage
+# volume, served by the commit: Task Quality only, a row of its own, with a status
+# and a comment of its own (`cos_adapters` maps adapters whose names say no cell). Only bench posts a commit status, a PR comment and a regression
+# report: the other modes have no commit to report on. `source_repo` benchmarks a
+# commit of another served repository (the public one) from this one's workflow:
+# then nothing is posted to either repository, and the run's page says it all.
+# `sr_ref` (reference, with `limit`) runs the SR code at another commit than the
+# pinned one, an unmerged branch's: a smoke only, never recorded.
+#
+# THE BENCHMARK IS THE RUNNER IMAGE'S: its harness, the team's launcher and the
+# dashboard client (/opt/gsw/benchmark), baked in by the listener's deploy, as the
+# GPU tests' scripts are. The commit under test is only ever installed inside the
+# cluster pod; this repository's checkout gives its history alone (the regression
+# report's base). The private settings (cluster, storage, secret names: the
+# launcher's local.env) come from the ADAPTER_BENCH_LOCAL_ENV repository secret,
+# else from the runner at /opt/gsw/adapter-bench/, and are written to the job's
+# temporary folder, never into the checkout. The pod log names internal paths, so
+# it goes to a file on the runner; only the launcher's status lines are printed.
+
+name: Adapter Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full commit SHA to benchmark."
+        required: true
+        type: string
+      pr_number:
+        description: "PR number to report on (optional; derived from the SHA when omitted)."
+        required: false
+        type: string
+      model:
+        description: "Base model id from the benchmark's adapters.yaml (empty: its first)."
+        required: false
+        default: ""
+        type: string
+      no_cache:
+        description: "Run even if the commit already has a complete result for the leg."
+        required: false
+        default: false
+        type: boolean
+      mode:
+        description: "bench, reference, rescore, release-stage, release-bench or release-reference."
+        required: false
+        default: bench
+        type: string
+      only:
+        description: "Comma-separated cells to run: intrinsic, intrinsic/technology, throughput, switching (empty: all)."
+        required: false
+        default: ""
+        type: string
+      limit:
+        description: "Rows per eval set: a smoke run, never recorded (empty: all rows)."
+        required: false
+        default: ""
+        type: string
+      leg:
+        description: "bench: one vLLM line, e.g. vllm26 (empty: every leg)."
+        required: false
+        default: ""
+        type: string
+      release:
+        description: "release modes: the release's full Hub revision."
+        required: false
+        default: ""
+        type: string
+      source_repo:
+        description: "bench: owner/name the commit comes from, when not this repository."
+        required: false
+        default: ""
+        type: string
+      cos_path:
+        description: "bench: a composed checkpoint's folder on the storage volume, served by the commit."
+        required: false
+        default: ""
+        type: string
+      cos_adapters:
+        description: "with cos_path: name=intrinsic[/technology],... for its other adapters."
+        required: false
+        default: ""
+        type: string
+      sr_ref:
+        description: "reference, with limit: the SR code at this full commit (an unmerged branch's), not SR_REF."
+        required: false
+        default: ""
+        type: string
+
+# One run per commit, model and scope; a re-dispatch of the same cancels the stale
+# one. The scope keeps a smoke or a partial run from cancelling a full one.
+concurrency:
+  # A composed checkpoint's run is a group of its own (its run id): it never cancels
+  # the commit's own run, and its path, which this public log must not show, is not
+  # in a group's name.
+  group: adapter-benchmark-${{ inputs.mode || 'bench' }}-${{ inputs.source_repo }}-${{ inputs.sha }}-${{ inputs.release }}-${{ inputs.model || 'default' }}-${{ inputs.leg }}-${{ inputs.only }}-${{ inputs.limit }}-${{ inputs.sr_ref }}-${{ inputs.cos_path != '' && github.run_id || '' }}
+  cancel-in-progress: true
+
+permissions:
+  statuses: write        # the commit status per leg
+  pull-requests: write   # the sticky PR comment per leg
+  contents: read
+
+env:
+  TARGET_SHA: ${{ inputs.sha }}
+  MODEL: ${{ inputs.model }}
+  MODE: ${{ inputs.mode || 'bench' }}
+  ONLY: ${{ inputs.only }}
+  LIMIT: ${{ inputs.limit }}
+  LEG: ${{ inputs.leg }}
+  RELEASE: ${{ inputs.release }}
+  # Not cos_path: a step's log shows its environment. The benchmark job reads it
+  # from the event, masked, first ("Read the composed checkpoint's path").
+  COS_ADAPTERS: ${{ inputs.cos_adapters }}
+  # Another commit of the SR code than the pinned one, for one reference smoke.
+  SR_REF_RUN: ${{ inputs.sr_ref }}
+  # The repository the commit is cloned from, and its row is keyed by.
+  SOURCE_REPO: ${{ inputs.source_repo || github.repository }}
+  SETTINGS_DIR: /opt/gsw/adapter-bench
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  # The adapter benchmark (its harness and the team's launcher and dashboard
+  # client), in the runner's image, baked in by the listener's deploy.
+  ADAPTER_BENCH_DIR: /opt/gsw/benchmark
+
+jobs:
+  # The same legs as the GPU tests, by the same script.
+  legs:
+    name: Resolve vLLM legs
+    runs-on: [self-hosted, gpu]
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.legs.outputs.matrix }}
+    steps:
+      # bench: the commit's legs (from SOURCE_REPO's pyproject), one if `leg` names
+      # it. Every other mode is one job, labelled by the mode.
+      - name: Read the legs from pyproject.toml
+        id: legs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The commit's repository. Not as GITHUB_REPOSITORY: Actions ignores a
+          # step's assignment to it, so another repository's commit was read in
+          # this one (no pyproject.toml there at that sha).
+          LEGS_REPO: ${{ env.SOURCE_REPO }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            bench) ;;
+            reference|rescore|release-stage|release-bench|release-reference)
+              echo "matrix=[{\"label\":\"$MODE\",\"dep_group\":\"\"}]" >> "$GITHUB_OUTPUT"
+              exit 0 ;;
+            *) echo "::error::not a mode: $MODE"; exit 1 ;;
+          esac
+          legs="$(/opt/gsw/derive_legs.py)"
+          if [[ -n "$LEG" ]]; then
+            legs="$(printf '%s' "${legs#matrix=}" | python3 -c '
+          import json, sys
+          leg = sys.argv[1]
+          legs = [x for x in json.load(sys.stdin) if x["label"] == leg]
+          if not legs:
+              sys.exit(f"::error::no leg {leg} in this commit")
+          print("matrix=" + json.dumps(legs, separators=(",", ":")))' "$LEG")"
+          fi
+          echo "$legs" >> "$GITHUB_OUTPUT"
+
+  benchmark:
+    needs: legs
+    name: Adapter benchmark (${{ inputs.model || 'default model' }} · ${{ matrix.label }})
+    strategy:
+      fail-fast: false   # one leg's failure must not hide another's result
+      matrix:
+        include: ${{ fromJSON(needs.legs.outputs.matrix) }}
+    runs-on: [self-hosted, gpu]
+    # A leg takes about 1.5 to 2.5 hours on a free GPU; the rest is room for the
+    # cluster queue. A cancel or this timeout deletes the leg's cluster job (the
+    # launcher's ADAPTER_BENCH_DELETE_ON_STOP, below), and the job ends itself
+    # after 8 hours anyway, as the GPU tests' does.
+    timeout-minutes: 600
+    env:
+      DEP_GROUP: ${{ matrix.dep_group }}
+      LABEL: ${{ matrix.label }}
+      # A composed checkpoint's run, a smoke or a partial run posts its status under
+      # a name of its own: the commit's adapter-benchmark status stays the full run's,
+      # and a checkpoint's adapter-benchmark cos stays its full run's.
+      GSW_STATUS_CONTEXT: ${{ format('adapter-benchmark{0}{1}', inputs.cos_path != '' && ' cos' || '', inputs.limit != '' && ' smoke' || inputs.only != '' && ' partial' || '') }}
+      # The dashboard client's settings for this leg's run (archive_run.sh): its key,
+      # as a GPU test leg's is, and the benchmark's own runs, not the GPU tests'.
+      GSW_RUN_KEY: ${{ github.run_id }}-${{ matrix.label }}
+      GSW_RUNS_API: /api/benchmark/runs
+    steps:
+      # A path on the storage volume is internal: masked in this public log before
+      # any step can print it, and passed to the others through the environment.
+      # The PR comment and the status name the checkpoint by its folder only.
+      - name: Read the composed checkpoint's path
+        run: |
+          cos="$(jq -r '.inputs.cos_path // ""' "$GITHUB_EVENT_PATH")"
+          if [[ -n "$cos" ]]; then echo "::add-mask::$cos"; fi
+          echo "COS_PATH=$cos" >> "$GITHUB_ENV"
+
+      - name: Verify launcher is Maintain/Admin
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+        run: /opt/gsw/check_role.sh "$ACTOR"
+
+      # Shapes only: the harness knows which models, intrinsics and releases exist,
+      # and refuses an unknown one before anything reaches the cluster.
+      - name: Validate inputs
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          case "$MODE" in
+            bench|reference|rescore|release-stage|release-bench|release-reference) ;;
+            *) fail "not a mode: $MODE" ;;
+          esac
+          [[ "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "sha must be a full 40-character commit SHA"
+          if [[ -n "$MODEL" && ! "$MODEL" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]]; then
+            fail "not a model id: $MODEL"
+          fi
+          if [[ -n "$ONLY" && ! "$ONLY" =~ ^[a-z_]+(/[a-z]+)?(,[a-z_]+(/[a-z]+)?)*$ ]]; then
+            fail "only must be comma-separated intrinsic or intrinsic/technology ids"
+          fi
+          if [[ -n "$LIMIT" ]] && ! [[ "$LIMIT" =~ ^[1-9][0-9]{0,3}$ ]]; then
+            fail "limit must be a number of rows, 1 to 9999"
+          fi
+          [[ -z "$LEG" || "$LEG" =~ ^vllm[0-9]+$ ]] || fail "leg must be a vLLM line, e.g. vllm26"
+          case "$MODE" in
+            release-*) [[ "$RELEASE" =~ ^[0-9a-f]{40}$ ]] || fail "a release mode needs the release's full Hub revision" ;;
+            *) [[ -z "$RELEASE" ]] || fail "release is for the release modes" ;;
+          esac
+          [[ -z "$LEG" || "$MODE" == bench ]] || fail "leg is for the bench mode"
+          # The launcher ignores these there: a smoke of rescore would rescore it all.
+          case "$MODE" in
+            rescore|release-stage) [[ -z "$LIMIT" ]] || fail "limit is not for $MODE" ;;
+          esac
+          [[ -z "$ONLY" || "$MODE" != release-stage ]] || fail "only is not for release-stage"
+          if [[ "$SOURCE_REPO" != "$GITHUB_REPOSITORY" ]]; then
+            [[ "$MODE" == bench ]] || fail "source_repo is for the bench mode"
+            [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "source_repo must be owner/name"
+          fi
+          if [[ -n "$COS_PATH" ]]; then
+            [[ "$MODE" == bench ]] || fail "cos_path is for the bench mode"
+            [[ "$SOURCE_REPO" == "$GITHUB_REPOSITORY" ]] || fail "cos_path is for this repository's own commit"
+            [[ "$COS_PATH" =~ ^/([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$ && "/$COS_PATH/" != */../* && "/$COS_PATH/" != */./* ]] ||
+              fail "cos_path must be the checkpoint's absolute path, no '..'"
+          fi
+          # Not the pinned SR code: a smoke only (limit), never recorded, so it can't
+          # stand for the reference columns. A full sha: a branch could move.
+          if [[ -n "$SR_REF_RUN" ]]; then
+            [[ "$MODE" == reference ]] || fail "sr_ref is for the reference mode"
+            [[ "$SR_REF_RUN" =~ ^[0-9a-f]{40}$ ]] || fail "sr_ref must be a full commit sha"
+            [[ -n "$LIMIT" ]] || fail "sr_ref runs only as a smoke: give a limit"
+          fi
+          if [[ -n "$COS_ADAPTERS" ]]; then
+            [[ -n "$COS_PATH" ]] || fail "cos_adapters is for cos_path"
+            [[ "$COS_ADAPTERS" =~ ^[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?(,[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?)*$ ]] ||
+              fail "cos_adapters must be name=intrinsic[/technology],..."
+          fi
+
+      # The repository under test, for its history only: the regression report finds
+      # the newest benchmarked commit the tested one builds on there. The benchmark
+      # itself is the runner image's; this checkout's files are never run.
+      - name: Check out the repository's history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # A fork's pull request commit is on no branch, so it is fetched by sha.
+      - name: Fetch the commit under test
+        run: |
+          set -euo pipefail
+          [[ "$MODE" == bench ]] || exit 0
+          if [[ "$SOURCE_REPO" == "$GITHUB_REPOSITORY" ]]; then
+            git fetch --quiet origin "$TARGET_SHA"
+          else
+            # Another served repository's commit (the public one): fetched by URL,
+            # with no token, so only a public repository works here.
+            git fetch --quiet "https://github.com/$SOURCE_REPO.git" "$TARGET_SHA"
+          fi
+
+      - uses: astral-sh/setup-uv@v5
+
+      # The team's launcher, as two commands for the steps below: GSW_LAUNCH
+      # (launch.py's benchmark modes) and GSW_PUBLISH (the dashboard client). The
+      # runner's image carries the benchmark, baked in by the listener's deploy as
+      # /opt/gsw is: no credential, no other host. Both run on the image's harness,
+      # with the repository's checkout for its history (ADAPTER_BENCH_CHECKOUT) and
+      # the private settings in the job's temporary folder (BENCH_SETTINGS), which
+      # the next step but one installs.
+      - name: Get the launcher
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/adapter-bench-bin"
+          mkdir -p "$bin"
+          ws="$GITHUB_WORKSPACE"
+          settings_dir="$RUNNER_TEMP/adapter-bench-settings"
+          bench="$ADAPTER_BENCH_DIR"
+          if [[ ! -f "$bench/adapter_bench/launch.py" ]]; then
+            echo "::error::the runner's image has no adapter benchmark: deploy a listener image with it"
+            exit 1
+          fi
+          settings="$(printf 'export ADAPTER_BENCH_CHECKOUT=%q ADAPTER_BENCH_LOCAL_DIR=%q' \
+            "$ws" "$settings_dir")"
+          printf '#!/usr/bin/env bash\n%s\ncd %q || exit 1\nexec uv run --quiet --no-project --with pyyaml python %q "$@"\n' \
+            "$settings" "$bench" "$bench/adapter_bench/launch.py" > "$bin/launch"
+          printf '#!/usr/bin/env bash\n%s\nexport PYTHONPATH=%q\ncd %q || exit 1\nexec uv run --quiet --no-project --with pyyaml python -m adapter_bench.bench.publish "$@"\n' \
+            "$settings" "$bench" "$bench" > "$bin/publish"
+          echo "the adapter benchmark: the runner's, at ${ADAPTER_BENCH_HARNESS_REF:0:12}"
+          chmod +x "$bin/launch" "$bin/publish"
+          { echo "GSW_LAUNCH=$bin/launch"; echo "GSW_PUBLISH=$bin/publish"
+            echo "BENCH_SETTINGS=$settings_dir"; } >> "$GITHUB_ENV"
+
+      # Unknown ids fail here, before anything reaches the cluster.
+      - name: Resolve the model
+        run: |
+          set -euo pipefail
+          id="$(cd "$ADAPTER_BENCH_DIR" && uv run --quiet --no-project --with pyyaml python -c '
+          import sys
+          from benchmarks.adapter_eval.common import load_spec
+          print(load_spec(model=sys.argv[1] or None).model_id)' "$MODEL")"
+          echo "MODEL_ID=$id" >> "$GITHUB_ENV"
+          echo "model: $id, leg: $LABEL ($DEP_GROUP)"
+
+      - name: Install the private settings
+        env:
+          LOCAL_ENV: ${{ secrets.ADAPTER_BENCH_LOCAL_ENV }}
+        run: |
+          set -euo pipefail
+          dest="$BENCH_SETTINGS"
+          mkdir -p "$dest"
+          if [[ -n "$LOCAL_ENV" ]]; then
+            printf '%s\n' "$LOCAL_ENV" > "$dest/local.env"
+          elif [[ -r "$SETTINGS_DIR/local.env" ]]; then
+            cp -R "$SETTINGS_DIR"/. "$dest"/
+          else
+            echo "::error::no adapter-benchmark settings: set the ADAPTER_BENCH_LOCAL_ENV secret"
+            exit 1
+          fi
+
+      - name: Post pending status
+        if: env.MODE == 'bench' && env.SOURCE_REPO == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          /opt/gsw/post_status.sh "$TARGET_SHA" pending \
+            "Benchmarking on the GPU cluster…" "$MODEL_ID, $LABEL"
+
+      # The leg's run on the dashboard's Benchmark runs page. Only with a client that
+      # knows that page (GSW_RUNS_API): an older one would post the leg among the GPU
+      # runs. Best-effort like the GPU tests' own: its output goes to a file on the
+      # runner, because a failure there names the internal dashboard host.
+      - name: Register run start
+        id: register
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The commit's own repository: its PR and message are looked up there (a
+          # public one needs no token beyond this run's).
+          GSW_REPO: ${{ env.SOURCE_REPO }}
+          GSW_SHA: ${{ env.TARGET_SHA }}
+          GSW_PR: ${{ inputs.pr_number }}
+          GSW_LABEL: ${{ matrix.label }}
+          GSW_DEP_GROUP: ${{ matrix.dep_group }}
+          GSW_RUN_URL: ${{ env.RUN_URL }}
+        run: |
+          if grep -q GSW_RUNS_API /opt/gsw/archive_run.sh 2>/dev/null; then
+            echo "runs=yes" >> "$GITHUB_OUTPUT"
+            # A composed checkpoint's run: its report is apart from the commit's own.
+            GSW_MODEL="$MODEL_ID" GSW_COS_PATH="$COS_PATH" /opt/gsw/archive_run.sh start \
+              >>/tmp/archive_run.log 2>&1
+          fi
+
+      # The launcher asks the dashboard first (its cache rule is the harness's): a leg
+      # whose commit already has a complete result runs nothing. A dashboard it
+      # cannot reach is a miss, so the leg runs.
+      # The pod installs the commit from this repository with the leg's group, and
+      # checks it came out as the leg's vLLM line.
+      - name: Benchmark the commit
+        id: run
+        env:
+          NO_CACHE: ${{ inputs.no_cache }}
+          # A private repository's commit needs a token to clone. This run's own
+          # goes into the cluster job's spec in plaintext, as the GPU tests' does:
+          # it can only read this repository, and it expires with the run.
+          GH_FETCH_TOKEN: ${{ github.token }}
+          RUNS: ${{ steps.register.outputs.runs }}
+        run: |
+          set -uo pipefail
+          case "$MODE" in
+            bench)             args=(bench "$TARGET_SHA" --repo "$SOURCE_REPO"
+                                     --group "$DEP_GROUP" --label "$LABEL") ;;
+            reference)         args=(reference) ;;
+            rescore)           args=(rescore) ;;
+            release-stage)     args=(stage --release "$RELEASE") ;;
+            release-bench)     args=(bench --release "$RELEASE") ;;
+            release-reference) args=(reference --release "$RELEASE") ;;
+          esac
+          args+=(--model "$MODEL_ID" --no-publish)
+          if [[ -n "$COS_PATH" ]]; then args+=(--cos-path "$COS_PATH"); fi
+          if [[ -n "$COS_ADAPTERS" ]]; then args+=(--cos-adapters "$COS_ADAPTERS"); fi
+          if [[ -n "$SR_REF_RUN" ]]; then args+=(--sr-ref "$SR_REF_RUN"); fi
+          if [[ "$NO_CACHE" == "true" ]]; then args+=(--no-cache); fi
+          if [[ -n "$ONLY" ]]; then args+=(--only "$ONLY"); fi
+          if [[ -n "$LIMIT" ]]; then args+=(--limit "$LIMIT"); fi
+          log="$RUNNER_TEMP/adapter-bench.log"
+          : >"$log"
+          # The log to the leg's run page while the launcher writes it, every minute,
+          # with the pod's namespace from the private settings.
+          shipper=""
+          if [[ "${RUNS:-}" == "yes" && -x /opt/gsw/ship_benchmark_log.sh ]]; then
+            ns="$(sed -n 's/^NAMESPACE=//p' "$BENCH_SETTINGS/local.env" 2>/dev/null | tail -n1)" || ns=""
+            /opt/gsw/ship_benchmark_log.sh "$log" "$ns" &
+            shipper=$!
+          fi
+          # A cancel or a timeout signals this shell only, never the launcher under
+          # it, which would leave the cluster job running with nothing to follow it.
+          # So the launcher runs in the background and the signal is passed on: it
+          # deletes its job (ADAPTER_BENCH_DELETE_ON_STOP) and says so.
+          export ADAPTER_BENCH_DELETE_ON_STOP=1
+          # Its rendered job files in this run's folder, not in the runner's image,
+          # which outlives the run: a benchmark job's file holds this run's token.
+          export ADAPTER_BENCH_RENDERED="$RUNNER_TEMP/adapter-bench-rendered"
+          "$GSW_LAUNCH" "${args[@]}" >"$log" 2>&1 &
+          launcher=$!
+          stop() {
+            kill -TERM "$launcher" 2>/dev/null || true
+            wait "$launcher" 2>/dev/null || true
+            grep -q '^\[submit\] stopped; deleted ' "$log" && echo "stopped: the cluster job is deleted"
+            exit 143
+          }
+          trap stop INT TERM
+          # `|| rc=$?`, not `rc=$?` on the next line: Actions runs this with
+          # `bash -e`, which ends the step at a failing command, before the
+          # outcome below is written.
+          rc=0
+          wait "$launcher" || rc=$?
+          trap - INT TERM
+          if [[ -n "$shipper" ]]; then
+            kill "$shipper" 2>/dev/null || true
+            wait "$shipper" 2>/dev/null || true
+          fi
+          # This console is public: it says only what this step writes, from the
+          # launcher's status lines, never the lines themselves (they name jobs, pods
+          # and files on the runner). The whole log goes to the dashboard.
+          grep -q '^\[submit\] submitted ' "$log" && echo "submitted to the GPU cluster"
+          grep -m1 -E '^\[submit\] pod/[^ ]+: Running$' "$log" >/dev/null && echo "running on the GPU cluster"
+          if grep -q '^\[submit\] pod Succeeded' "$log"; then echo "the cluster job succeeded"
+          elif grep -q -E '^\[submit\] pod [A-Z]' "$log"; then echo "the cluster job did not succeed"; fi
+          results="$(sed -n 's/^\[submit\] --no-publish; results are in //p' "$log" | tail -n1)"
+          if grep -q -E '^\[submit\] (cache hit|release .* is cached|reference columns are cached)' "$log"; then
+            echo "outcome=cached" >> "$GITHUB_OUTPUT"
+          elif [[ $rc -eq 0 ]] && grep -q -E '^\[submit\] (nothing to score again|release .* shows release)' "$log"; then
+            # Nothing to do: no cell to score again, or a release that shows another's
+            # reference columns. Reported like a cache hit.
+            echo "outcome=cached" >> "$GITHUB_OUTPUT"
+          elif [[ $rc -eq 0 && -n "$LIMIT" ]] && grep -q '^\[submit\] --limit run; not publishing' "$log"; then
+            # A smoke: never recorded; its scores stay in the run's log. Its failed
+            # cells are the harness's count (extract's "failed cells: N"), the only
+            # place they show: no row is ever posted.
+            echo "outcome=smoke" >> "$GITHUB_OUTPUT"
+            echo "smoke_failed=$(sed -n 's/^failed cells: \([0-9][0-9]*\)$/\1/p' "$log" | tail -n1)" >> "$GITHUB_OUTPUT"
+          elif [[ $rc -eq 0 && "$MODE" == release-stage ]]; then
+            echo "outcome=staged" >> "$GITHUB_OUTPUT"
+          elif [[ $rc -eq 0 && -n "$results" ]]; then
+            echo "outcome=ran" >> "$GITHUB_OUTPUT"
+            echo "results=$results" >> "$GITHUB_OUTPUT"
+          else
+            echo "outcome=failed" >> "$GITHUB_OUTPUT"
+            echo "::error::the benchmark failed (exit $rc); its log is on the runner"
+            exit 1
+          fi
+
+      # The results' only destination. A failure here fails the leg: the results
+      # are still in the run folder on the storage volume, and `publish.py post`
+      # on that file records them later.
+      - name: Record the results on the dashboard
+        id: record
+        if: steps.run.outputs.outcome == 'ran'
+        env:
+          RESULTS: ${{ steps.run.outputs.results }}
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            bench) kind=bench
+                   [[ -n "$COS_PATH" ]] && kind=cos
+                   key=(--kind "$kind" --repo "$SOURCE_REPO" --dep-group "$DEP_GROUP" --label "$LABEL") ;;
+            release-bench) key=(--kind release) ;;
+            release-reference) key=(--kind release-reference) ;;
+            *) key=(--kind "$MODE") ;;
+          esac
+          "$GSW_PUBLISH" \
+            post "$RESULTS" "${key[@]}" --source workflow --run-url "$RUN_URL"
+
+      # ONE place decides the outcome and what the status and comment say about it,
+      # as in gpu-tests.yaml. The counts are of the leg's row on the dashboard (this
+      # run's, or the cached one's): whether every cell ran, never what it scored.
+      - name: Resolve outcome
+        if: always()
+        env:
+          OUTCOME: ${{ steps.run.outputs.outcome || 'failed' }}
+          RECORDED: ${{ steps.record.outcome }}
+          SMOKE_FAILED: ${{ steps.run.outputs.smoke_failed }}
+        run: |
+          set -uo pipefail
+          if [[ "$OUTCOME" == "ran" && "$RECORDED" != "success" ]]; then
+            OUTCOME=failed
+          fi
+          COUNTS="" VLLM=""
+          # The counts are of a commit's row: a bench run's, recorded or cached.
+          if [[ "$MODE" == bench && ( "$OUTCOME" == ran || "$OUTCOME" == cached ) && -n "${MODEL_ID:-}" ]]; then
+            cos=()
+            [[ -n "$COS_PATH" ]] && cos=(--cos-path "$COS_PATH")
+            read -r SCORED ERRORS SKIPPED VLLM < <(
+              "$GSW_PUBLISH" \
+                counts "$TARGET_SHA" --model "$MODEL_ID" --repo "$SOURCE_REPO" \
+                --dep-group "$DEP_GROUP" ${cos[@]+"${cos[@]}"} 2>/dev/null) || true
+            [[ -n "${SCORED:-}" ]] && COUNTS="$SCORED ${ERRORS:-0} ${SKIPPED:-0}"
+          fi
+          SCOPE=""
+          # A composed checkpoint's comment is its own, named by its folder only:
+          # the volume's paths stay off this public page.
+          [[ -n "$COS_PATH" ]] && SCOPE="cos ${COS_PATH##*/}"
+          [[ -n "$ONLY" ]] && SCOPE="${SCOPE:+$SCOPE, }only $ONLY"
+          [[ -n "$LIMIT" ]] && SCOPE="${SCOPE:+$SCOPE, }smoke of $LIMIT rows"
+          case "$OUTCOME/$MODE" in
+            ran/bench) STATE=success; DESC="Benchmarked: ${SCORED:-?} cells scored, ${ERRORS:-0} failed"
+                       [[ "${ERRORS:-0}" != "0" ]] && STATE=failure ;;
+            ran/*)     STATE=success; DESC="Recorded: $MODE${RELEASE:+ ${RELEASE:0:8}}" ;;
+            # A smoke is green only when every cell scored: a failed cell is what a
+            # smoke exists to catch. An older harness prints no count: unknown, so
+            # it is not called a failure.
+            smoke/*)   if [[ "${SMOKE_FAILED:-0}" =~ ^[1-9][0-9]*$ ]]; then
+                         STATE=failure; DESC="Smoke failed: $SMOKE_FAILED cell(s) failed, $LIMIT rows per set"
+                       else
+                         STATE=success; DESC="Smoke ran: $LIMIT rows per set, not recorded"
+                       fi ;;
+            staged/*)  STATE=success; DESC="Staged release ${RELEASE:0:8}" ;;
+            cached/*)  STATE=success; DESC="Already done (cached — not re-run)" ;;
+            *)         STATE=failure; DESC="The benchmark failed" ;;
+          esac
+          {
+            echo "GSW_BENCH_OUTCOME=$OUTCOME"
+            echo "GSW_STATUS_STATE=$STATE"
+            echo "GSW_STATUS_DESC=$DESC"
+            echo "GSW_BENCH_COUNTS=$COUNTS"
+            echo "GSW_BENCH_VLLM=$VLLM"
+            echo "GSW_BENCH_DEP_GROUP=$DEP_GROUP"
+            echo "GSW_BENCH_SCOPE=$SCOPE"
+          } >> "$GITHUB_ENV"
+          echo "outcome: $OUTCOME (commit status: $STATE) ${COUNTS:+cells: $COUNTS}"
+
+      # The commit status, the regression report and the comment are on the commit
+      # and its PR: a bench run of this repository's own commit only.
+      - name: Post final commit status
+        if: always() && env.MODEL_ID != '' && env.MODE == 'bench' && env.SOURCE_REPO == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          /opt/gsw/post_status.sh "$TARGET_SHA" "$GSW_STATUS_STATE" "$GSW_STATUS_DESC" \
+            "$MODEL_ID, $LABEL"
+
+      # The regression report (the team's `publish.py regression`): each adapter's
+      # gain ratio against the band in adapters.yaml, and each speedup against the
+      # newest benchmarked commit this one builds on, which the full-history
+      # checkout above answers. Relative values only. Its status is not a required
+      # check: the run's own status above says whether the leg ran at all.
+      - name: Regression report
+        if: >-
+          always() && env.MODEL_ID != '' && env.MODE == 'bench' &&
+          (env.GSW_BENCH_OUTCOME == 'ran' || env.GSW_BENCH_OUTCOME == 'cached')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          report="$RUNNER_TEMP/regression-$MODEL_ID-$LABEL.md"
+          printed="$RUNNER_TEMP/regression-$MODEL_ID-$LABEL.txt"
+          # Exit 1 is a failed check: the status below says so, and the step goes
+          # on to post it. `|| rc=$?` because Actions runs this with `bash -e`.
+          rc=0
+          cos=()
+          [[ -n "$COS_PATH" ]] && cos=(--cos-path "$COS_PATH")
+          "$GSW_PUBLISH" \
+            regression "$TARGET_SHA" --model "$MODEL_ID" --repo "$SOURCE_REPO" \
+            --dep-group "$DEP_GROUP" ${cos[@]+"${cos[@]}"} --out "$report" >"$printed" 2>/dev/null || rc=$?
+          summary="$(tail -n1 "$printed")"
+          case $rc in
+            0) state=success ;;
+            1) state=failure ;;
+            *) state=error; summary="${summary#no report: }"
+               summary="No regression report: ${summary:-it could not be made}" ;;
+          esac
+          echo "regression: $state, $summary"
+          echo "GSW_BENCH_REGRESSION=${summary:0:140}" >> "$GITHUB_ENV"
+          if [[ $rc -le 1 && -s "$report" ]]; then
+            echo "GSW_BENCH_REPORT=$report" >> "$GITHUB_ENV"
+          fi
+          # Another repository's commit gets no status here; its report still goes
+          # to the run's page.
+          if [[ "$SOURCE_REPO" == "$GITHUB_REPOSITORY" ]]; then
+            context="adapter-benchmark regression"
+            [[ -n "$COS_PATH" ]] && context="adapter-benchmark cos regression"
+            GSW_STATUS_CONTEXT="$context" /opt/gsw/post_status.sh \
+              "$TARGET_SHA" "$state" "${summary:0:140}" "$MODEL_ID, $LABEL"
+          fi
+
+      - name: Update sticky PR comment
+        if: always() && env.MODEL_ID != '' && env.MODE == 'bench' && env.SOURCE_REPO == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          /opt/gsw/update_benchmark_comment.sh "$TARGET_SHA" "$GSW_BENCH_OUTCOME" \
+            "$MODEL_ID" "$LABEL" "$PR_NUMBER"
+
+      # The leg's run on the dashboard: its outcome, its summary (the cell counts and
+      # the regression report's line, as the status and the comment say them) and
+      # the whole log, which replaces what was shipped. Best-effort, like the start.
+      - name: Archive the run
+        if: always() && steps.register.outputs.runs == 'yes'
+        continue-on-error: true
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          case "${GSW_BENCH_OUTCOME:-failed}/$JOB_STATUS" in
+            */cancelled) status=cancelled ;;
+            failed/*)    status=failed ;;
+            *)           status=passed
+                         [[ "${GSW_STATUS_STATE:-}" == success ]] || status=failed ;;
+          esac
+          summary="${GSW_STATUS_DESC:-}"
+          [[ -n "${GSW_BENCH_REGRESSION:-}" ]] && summary="$summary · regression: $GSW_BENCH_REGRESSION"
+          cached=""
+          [[ "${GSW_BENCH_OUTCOME:-}" == cached ]] && cached=true
+          # The regression report goes with the run, for the dashboard's MCP
+          # (benchmark_regression); a client that predates it ignores it.
+          GSW_SUMMARY="$summary" GSW_CACHED="$cached" GSW_REPORT="${GSW_BENCH_REPORT:-}" \
+            /opt/gsw/archive_run.sh finish "$status" "$RUNNER_TEMP/adapter-bench.log" \
+            >>/tmp/archive_run.log 2>&1
