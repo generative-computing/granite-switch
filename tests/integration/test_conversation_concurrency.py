@@ -64,16 +64,6 @@ def model_dir(tmp_path_factory):
     return d
 
 
-def _model_dir():
-    d = os.environ.get("GRANITE_SWITCH_CONV_DIR")
-    if not d or not os.path.exists(os.path.join(d, "config.json")):
-        pytest.skip(
-            "set GRANITE_SWITCH_CONV_DIR to a checkpoint composed with "
-            "--switch-type multi and at least two aLoRA adapters"
-        )
-    return d
-
-
 def _run(command, model_dir, extra=()):
     with tempfile.TemporaryDirectory() as wd:
         out = str(Path(wd) / f"{command}.json")
@@ -164,8 +154,8 @@ def test_two_preserve_conversations_do_not_disturb_each_other(model_dir):
         )
 
 
-def test_correctness_survives_cache_eviction():
-    data = _run("evict", _model_dir(), extra=["--blocks", "16", "--turns", "4"])
+def test_correctness_survives_cache_eviction(model_dir):
+    data = _run("evict", model_dir, extra=["--blocks", "16", "--turns", "4"])
     assert not data.get("error"), data["error"]
 
     print(f"\n  cache: {data['blocks']} blocks ({data['blocks'] * 16} tokens)")

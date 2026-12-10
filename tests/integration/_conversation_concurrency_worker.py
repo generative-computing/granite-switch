@@ -245,7 +245,7 @@ def decode_indices_by_seqlen(records, prompt_len, max_new):
 
 
 # ── shared server plumbing ────────────────────────────────────────────────────
-def _launch(model_path, port, workdir, extra):
+def _launch(model_path, port, workdir, extra, max_model_len=4096):
     from granite_switch.tutorials.vllm_server import (
         kill_stale_vllm_processes,
         launch_vllm,
@@ -264,7 +264,7 @@ def _launch(model_path, port, workdir, extra):
         log_file=log_file,
         max_num_seqs=8,
         enforce_eager=True,
-        max_model_len=4096,
+        max_model_len=max_model_len,
         extra_args=_supported_flags(
             ["--enable-prefix-caching", "--return-tokens-as-token-ids", *extra]
         ),
@@ -463,6 +463,9 @@ def cmd_evict(args):
         args.port,
         workdir,
         ["--num-gpu-blocks-override", str(args.blocks)],
+        # One block short of the cache: vLLM will not start unless one
+        # max_model_len request fits, and 0.32 keeps one block back.
+        max_model_len=(args.blocks - 1) * 16,
     )
     try:
         _wait_ready(args.port, proc, log_file)
@@ -479,6 +482,15 @@ def cmd_evict(args):
             )
             conv.user(_user_text(question, amap[adapter][2]))
             sent_before = len(conv.sent_token_ids)
+            if turn > 0:
+                # A lone conversation keeps every block that fits; an unrelated
+                # request takes free blocks, evicting the conversation's tail.
+                ids = tok(f"Evictor {turn}. " + FILLERS["A"] * 20)["input_ids"]
+                n = (args.blocks - 4) * 16
+                _post(
+                    args.port,
+                    {"model": args.model_path, "prompt": ids[:n], "max_tokens": 1},
+                )
             before = _metrics(args.port)
             prompt, src = _run_turn(
                 args.port, args.model_path, conv, None, adapter, f"evict{turn}"
