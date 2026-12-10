@@ -4,7 +4,8 @@
 # with the adapter benchmark, whose results go to the internal dashboard.
 #
 #   /benchmark [--model <id>] [--no-cache] [--only <cells>] [--limit <rows>]
-#              [--leg <vllmNN>] [--cos-path <folder> [--cos-adapters <name=intrinsic,...>]]
+#              [--leg <vllmNN>] [--vllm-mode <mode>] [--models <folders or owner/name@sha>
+#              [--adapters <same>] [--model-adapters <name=intrinsic,...>]]
 #
 # Built like gpu-test-command.yaml: this job runs on a GitHub-hosted runner,
 # checks the commenter's role with .github/scripts/check_role.sh (fast-fail UX;

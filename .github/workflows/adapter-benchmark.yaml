@@ -38,14 +38,30 @@
 #   release-bench      benchmark that release as published
 #   release-reference  its HF + PEFT and Base columns
 # `only` runs some cells, and `limit` makes a smoke: N rows per set, never
-# recorded. `cos_path` (bench) runs a checkpoint already composed, on the storage
-# volume, served by the commit: Task Quality only, a row of its own, with a status
-# and a comment of its own (`cos_adapters` maps adapters whose names say no cell). Only bench posts a commit status, a PR comment and a regression
-# report: the other modes have no commit to report on. `source_repo` benchmarks a
+# recorded. The benchmark composes nothing: bench and reference run the composed
+# checkpoints `models` names (each a folder on the storage volume, or a Hugging
+# Face repository at a full revision, owner/name@<sha>), with the adapter
+# libraries they were composed from (`adapters`) and names mapped by hand
+# (`model_adapters`), the last two only with `models`; given no models, all three
+# are the runner's settings for the model (COMPOSED_MODELS, ADAPTER_LIBRARIES,
+# MODEL_ADAPTERS). A later run of a technology replaces that technology's cells in
+# the commit's row; a run given its models posts its status under a name of its
+# own. A
+# storage path is masked in this public log, and the status and the comment name
+# a model by its last part only. Only bench posts a commit status, a PR comment
+# and a regression report: the other modes have no commit to report on. `source_repo` benchmarks a
 # commit of another served repository (the public one) from this one's workflow:
 # then nothing is posted to either repository, and the run's page says it all.
 # `sr_ref` (reference, with `limit`) runs the SR code at another commit than the
 # pinned one, an unmerged branch's: a smoke only, never recorded.
+#
+# VLLM MODES: how vLLM runs the model is an axis of its own (the benchmark's
+# vllm_modes: eager, compiled, the CUDA-graph modes). A leg's commit has a row per
+# mode of its group (dev: eager; dev-latest: every mode; a release: every mode),
+# and the leg's launcher submits each row as a cluster job of its own, on its own
+# GPUs, all at once: the runner's few slots hold one leg, not one row. The leg's
+# status, comment and regression report cover all its rows. `vllm_mode` runs one
+# row, a partial run.
 #
 # THE BENCHMARK IS THE RUNNER IMAGE'S: its harness, the team's launcher and the
 # dashboard client (/opt/gsw/benchmark), baked in by the listener's deploy, as the
@@ -110,13 +126,23 @@ on:
         required: false
         default: ""
         type: string
-      cos_path:
-        description: "bench: a composed checkpoint's folder on the storage volume, served by the commit."
+      models:
+        description: "bench, reference: the composed checkpoints, comma-separated: folders on the storage volume, or owner/name@<sha> (empty: the settings')."
         required: false
         default: ""
         type: string
-      cos_adapters:
-        description: "with cos_path: name=intrinsic[/technology],... for its other adapters."
+      adapters:
+        description: "with models: the adapter libraries they were composed from, in the same forms."
+        required: false
+        default: ""
+        type: string
+      model_adapters:
+        description: "with models: name=intrinsic[/technology],... for adapters whose names say no cell."
+        required: false
+        default: ""
+        type: string
+      vllm_mode:
+        description: "bench, release-bench: one vLLM mode's row, a mode id of the benchmark (empty: every mode of the leg's group, or of a release)."
         required: false
         default: ""
         type: string
@@ -129,10 +155,10 @@ on:
 # One run per commit, model and scope; a re-dispatch of the same cancels the stale
 # one. The scope keeps a smoke or a partial run from cancelling a full one.
 concurrency:
-  # A composed checkpoint's run is a group of its own (its run id): it never cancels
-  # the commit's own run, and its path, which this public log must not show, is not
-  # in a group's name.
-  group: adapter-benchmark-${{ inputs.mode || 'bench' }}-${{ inputs.source_repo }}-${{ inputs.sha }}-${{ inputs.release }}-${{ inputs.model || 'default' }}-${{ inputs.leg }}-${{ inputs.only }}-${{ inputs.limit }}-${{ inputs.sr_ref }}-${{ inputs.cos_path != '' && github.run_id || '' }}
+  # A run given its own models is a group of its own (its run id): it never cancels
+  # the settings' models' run, and their paths, which this public log must not
+  # show, are not in a group's name.
+  group: adapter-benchmark-${{ inputs.mode || 'bench' }}-${{ inputs.source_repo }}-${{ inputs.sha }}-${{ inputs.release }}-${{ inputs.model || 'default' }}-${{ inputs.leg }}-${{ inputs.only }}-${{ inputs.limit }}-${{ inputs.sr_ref }}-${{ inputs.vllm_mode }}-${{ inputs.models != '' && github.run_id || '' }}
   cancel-in-progress: true
 
 permissions:
@@ -148,9 +174,11 @@ env:
   LIMIT: ${{ inputs.limit }}
   LEG: ${{ inputs.leg }}
   RELEASE: ${{ inputs.release }}
-  # Not cos_path: a step's log shows its environment. The benchmark job reads it
-  # from the event, masked, first ("Read the composed checkpoint's path").
-  COS_ADAPTERS: ${{ inputs.cos_adapters }}
+  VLLM_MODE: ${{ inputs.vllm_mode }}
+  # Not models or adapters: a step's log shows its environment. The benchmark job
+  # reads them from the event, their storage paths masked, first ("Read the
+  # composed models").
+  MODEL_ADAPTERS: ${{ inputs.model_adapters }}
   # Another commit of the SR code than the pinned one, for one reference smoke.
   SR_REF_RUN: ${{ inputs.sr_ref }}
   # The repository the commit is cloned from, and its row is keyed by.
@@ -217,23 +245,29 @@ jobs:
     env:
       DEP_GROUP: ${{ matrix.dep_group }}
       LABEL: ${{ matrix.label }}
-      # A composed checkpoint's run, a smoke or a partial run posts its status under
-      # a name of its own: the commit's adapter-benchmark status stays the full run's,
-      # and a checkpoint's adapter-benchmark cos stays its full run's.
-      GSW_STATUS_CONTEXT: ${{ format('adapter-benchmark{0}{1}', inputs.cos_path != '' && ' cos' || '', inputs.limit != '' && ' smoke' || inputs.only != '' && ' partial' || '') }}
+      # A run given its own models, a smoke or a partial run posts its status under a
+      # name of its own: the commit's adapter-benchmark status stays the full run of
+      # the settings' models.
+      GSW_STATUS_CONTEXT: ${{ format('adapter-benchmark{0}{1}', inputs.models != '' && ' models' || '', inputs.limit != '' && ' smoke' || inputs.only != '' && ' partial' || inputs.vllm_mode != '' && ' partial' || '') }}
       # The dashboard client's settings for this leg's run (archive_run.sh): its key,
       # as a GPU test leg's is, and the benchmark's own runs, not the GPU tests'.
       GSW_RUN_KEY: ${{ github.run_id }}-${{ matrix.label }}
       GSW_RUNS_API: /api/benchmark/runs
     steps:
-      # A path on the storage volume is internal: masked in this public log before
-      # any step can print it, and passed to the others through the environment.
-      # The PR comment and the status name the checkpoint by its folder only.
-      - name: Read the composed checkpoint's path
+      # A path on the storage volume is internal: each masked in this public log
+      # before any step can print it, and passed to the others through the
+      # environment. The PR comment and the status name a model by its last part.
+      - name: Read the composed models
         run: |
-          cos="$(jq -r '.inputs.cos_path // ""' "$GITHUB_EVENT_PATH")"
-          if [[ -n "$cos" ]]; then echo "::add-mask::$cos"; fi
-          echo "COS_PATH=$cos" >> "$GITHUB_ENV"
+          set -euo pipefail
+          for pair in models:MODELS adapters:ADAPTERS; do
+            value="$(jq -r --arg k "${pair%%:*}" '.inputs[$k] // ""' "$GITHUB_EVENT_PATH")"
+            IFS=, read -ra refs <<< "$value"
+            for ref in ${refs[@]+"${refs[@]}"}; do
+              if [[ "$ref" == /* ]]; then echo "::add-mask::$ref"; fi
+            done
+            echo "${pair#*:}=$value" >> "$GITHUB_ENV"
+          done
 
       - name: Verify launcher is Maintain/Admin
         env:
@@ -277,12 +311,22 @@ jobs:
             [[ "$MODE" == bench ]] || fail "source_repo is for the bench mode"
             [[ "$SOURCE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail "source_repo must be owner/name"
           fi
-          if [[ -n "$COS_PATH" ]]; then
-            [[ "$MODE" == bench ]] || fail "cos_path is for the bench mode"
-            [[ "$SOURCE_REPO" == "$GITHUB_REPOSITORY" ]] || fail "cos_path is for this repository's own commit"
-            [[ "$COS_PATH" =~ ^/([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$ && "/$COS_PATH/" != */../* && "/$COS_PATH/" != */./* ]] ||
-              fail "cos_path must be the checkpoint's absolute path, no '..'"
-          fi
+          # Each model or library: a folder on the volume (absolute, no '..'), or a
+          # Hub repository at a full revision, as the harness takes them.
+          for pair in MODELS:models ADAPTERS:adapters; do
+            var="${pair%%:*}" name="${pair#*:}"
+            IFS=, read -ra refs <<< "${!var}"
+            for ref in ${refs[@]+"${refs[@]}"}; do
+              [[ "$MODE" == bench || "$MODE" == reference ]] || fail "models and adapters are for bench and reference"
+              if [[ "$ref" == /* ]]; then
+                [[ "$ref" =~ ^/([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$ && "/$ref/" != */../* && "/$ref/" != */./* ]] ||
+                  fail "$name: a folder must be an absolute path, no '..'"
+              else
+                [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{40}$ ]] ||
+                  fail "$name: each a folder on the volume or owner/name@<40-character sha>"
+              fi
+            done
+          done
           # Not the pinned SR code: a smoke only (limit), never recorded, so it can't
           # stand for the reference columns. A full sha: a branch could move.
           if [[ -n "$SR_REF_RUN" ]]; then
@@ -290,10 +334,19 @@ jobs:
             [[ "$SR_REF_RUN" =~ ^[0-9a-f]{40}$ ]] || fail "sr_ref must be a full commit sha"
             [[ -n "$LIMIT" ]] || fail "sr_ref runs only as a smoke: give a limit"
           fi
-          if [[ -n "$COS_ADAPTERS" ]]; then
-            [[ -n "$COS_PATH" ]] || fail "cos_adapters is for cos_path"
-            [[ "$COS_ADAPTERS" =~ ^[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?(,[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?)*$ ]] ||
-              fail "cos_adapters must be name=intrinsic[/technology],..."
+          if [[ -n "$VLLM_MODE" ]]; then
+            [[ "$MODE" == bench || "$MODE" == release-bench ]] || fail "vllm_mode is for bench and release-bench"
+            [[ "$VLLM_MODE" =~ ^[a-z][a-z0-9-]{0,31}$ ]] || fail "vllm_mode must be a vLLM mode id, e.g. piecewise"
+          fi
+          # Libraries and names describe the models given with them: never the
+          # settings' models, whose libraries are the settings' too.
+          if [[ -n "$ADAPTERS$MODEL_ADAPTERS" && -z "$MODELS" ]]; then
+            fail "adapters and model_adapters describe the models given with them: add models"
+          fi
+          if [[ -n "$MODEL_ADAPTERS" ]]; then
+            [[ "$MODE" == bench || "$MODE" == reference ]] || fail "model_adapters is for bench and reference"
+            [[ "$MODEL_ADAPTERS" =~ ^[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?(,[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?)*$ ]] ||
+              fail "model_adapters must be name=intrinsic[/technology],..."
           fi
 
       # The repository under test, for its history only: the regression report finds
@@ -405,9 +458,7 @@ jobs:
         run: |
           if grep -q GSW_RUNS_API /opt/gsw/archive_run.sh 2>/dev/null; then
             echo "runs=yes" >> "$GITHUB_OUTPUT"
-            # A composed checkpoint's run: its report is apart from the commit's own.
-            GSW_MODEL="$MODEL_ID" GSW_COS_PATH="$COS_PATH" /opt/gsw/archive_run.sh start \
-              >>/tmp/archive_run.log 2>&1
+            GSW_MODEL="$MODEL_ID" /opt/gsw/archive_run.sh start >>/tmp/archive_run.log 2>&1
           fi
 
       # The launcher asks the dashboard first (its cache rule is the harness's): a leg
@@ -436,9 +487,13 @@ jobs:
             release-reference) args=(reference --release "$RELEASE") ;;
           esac
           args+=(--model "$MODEL_ID" --no-publish)
-          if [[ -n "$COS_PATH" ]]; then args+=(--cos-path "$COS_PATH"); fi
-          if [[ -n "$COS_ADAPTERS" ]]; then args+=(--cos-adapters "$COS_ADAPTERS"); fi
+          # The composed models, else the settings' (the launcher's default).
+          if [[ -n "$MODELS" ]]; then args+=(--models "$MODELS"); fi
+          if [[ -n "$ADAPTERS" ]]; then args+=(--adapters "$ADAPTERS"); fi
+          if [[ -n "$MODEL_ADAPTERS" ]]; then args+=(--model-adapters "$MODEL_ADAPTERS"); fi
           if [[ -n "$SR_REF_RUN" ]]; then args+=(--sr-ref "$SR_REF_RUN"); fi
+          # One row's vLLM mode; else the launcher runs every mode of the group's.
+          if [[ -n "$VLLM_MODE" ]]; then args+=(--vllm-mode "$VLLM_MODE"); fi
           if [[ "$NO_CACHE" == "true" ]]; then args+=(--no-cache); fi
           if [[ -n "$ONLY" ]]; then args+=(--only "$ONLY"); fi
           if [[ -n "$LIMIT" ]]; then args+=(--limit "$LIMIT"); fi
@@ -486,7 +541,9 @@ jobs:
           grep -m1 -E '^\[submit\] pod/[^ ]+: Running$' "$log" >/dev/null && echo "running on the GPU cluster"
           if grep -q '^\[submit\] pod Succeeded' "$log"; then echo "the cluster job succeeded"
           elif grep -q -E '^\[submit\] pod [A-Z]' "$log"; then echo "the cluster job did not succeed"; fi
-          results="$(sed -n 's/^\[submit\] --no-publish; results are in //p' "$log" | tail -n1)"
+          # One results file per row (a vLLM mode's cluster job), listed for the
+          # step that records them.
+          results="$(sed -n 's/^\[submit\] --no-publish; results are in //p' "$log")"
           if grep -q -E '^\[submit\] (cache hit|release .* is cached|reference columns are cached)' "$log"; then
             echo "outcome=cached" >> "$GITHUB_OUTPUT"
           elif [[ $rc -eq 0 ]] && grep -q -E '^\[submit\] (nothing to score again|release .* shows release)' "$log"; then
@@ -498,12 +555,18 @@ jobs:
             # cells are the harness's count (extract's "failed cells: N"), the only
             # place they show: no row is ever posted.
             echo "outcome=smoke" >> "$GITHUB_OUTPUT"
-            echo "smoke_failed=$(sed -n 's/^failed cells: \([0-9][0-9]*\)$/\1/p' "$log" | tail -n1)" >> "$GITHUB_OUTPUT"
+            # Over every row's job: each prints its own count.
+            failed="$(sed -n 's/^failed cells: \([0-9][0-9]*\)$/\1/p' "$log" | awk '{s += $1} END {if (NR) print s}')"
+            echo "smoke_failed=$failed" >> "$GITHUB_OUTPUT"
           elif [[ $rc -eq 0 && "$MODE" == release-stage ]]; then
             echo "outcome=staged" >> "$GITHUB_OUTPUT"
-          elif [[ $rc -eq 0 && -n "$results" ]]; then
+          elif [[ -n "$results" ]]; then
+            # Every row that finished is recorded; a row whose job failed is
+            # missing from the counts, which makes the status red.
             echo "outcome=ran" >> "$GITHUB_OUTPUT"
-            echo "results=$results" >> "$GITHUB_OUTPUT"
+            printf '%s\n' "$results" > "$RUNNER_TEMP/adapter-bench-results.txt"
+            echo "results=$RUNNER_TEMP/adapter-bench-results.txt" >> "$GITHUB_OUTPUT"
+            [[ $rc -eq 0 ]] || echo "::warning::a row's cluster job did not succeed (exit $rc); the others are recorded"
           else
             echo "outcome=failed" >> "$GITHUB_OUTPUT"
             echo "::error::the benchmark failed (exit $rc); its log is on the runner"
@@ -521,15 +584,17 @@ jobs:
         run: |
           set -euo pipefail
           case "$MODE" in
-            bench) kind=bench
-                   [[ -n "$COS_PATH" ]] && kind=cos
-                   key=(--kind "$kind" --repo "$SOURCE_REPO" --dep-group "$DEP_GROUP" --label "$LABEL") ;;
+            bench) key=(--kind bench --repo "$SOURCE_REPO" --dep-group "$DEP_GROUP" --label "$LABEL") ;;
             release-bench) key=(--kind release) ;;
             release-reference) key=(--kind release-reference) ;;
             *) key=(--kind "$MODE") ;;
           esac
-          "$GSW_PUBLISH" \
-            post "$RESULTS" "${key[@]}" --source workflow --run-url "$RUN_URL"
+          # Each row's results, a vLLM mode's.
+          while IFS= read -r file; do
+            [[ -n "$file" ]] || continue
+            "$GSW_PUBLISH" \
+              post "$file" "${key[@]}" --source workflow --run-url "$RUN_URL"
+          done < "$RESULTS"
 
       # ONE place decides the outcome and what the status and comment say about it,
       # as in gpu-tests.yaml. The counts are of the leg's row on the dashboard (this
@@ -545,26 +610,44 @@ jobs:
           if [[ "$OUTCOME" == "ran" && "$RECORDED" != "success" ]]; then
             OUTCOME=failed
           fi
-          COUNTS="" VLLM=""
-          # The counts are of a commit's row: a bench run's, recorded or cached.
+          COUNTS="" VLLM="" MODE_COUNTS="" ROWS=0 MISSING=0
+          # The counts are of a commit's rows, one per vLLM mode of the leg's group
+          # (or the one `vllm_mode` names): a bench run's, recorded or cached.
           if [[ "$MODE" == bench && ( "$OUTCOME" == ran || "$OUTCOME" == cached ) && -n "${MODEL_ID:-}" ]]; then
-            cos=()
-            [[ -n "$COS_PATH" ]] && cos=(--cos-path "$COS_PATH")
-            read -r SCORED ERRORS SKIPPED VLLM < <(
-              "$GSW_PUBLISH" \
-                counts "$TARGET_SHA" --model "$MODEL_ID" --repo "$SOURCE_REPO" \
-                --dep-group "$DEP_GROUP" ${cos[@]+"${cos[@]}"} 2>/dev/null) || true
-            [[ -n "${SCORED:-}" ]] && COUNTS="$SCORED ${ERRORS:-0} ${SKIPPED:-0}"
+            one=()
+            [[ -n "$VLLM_MODE" ]] && one=(--vllm-mode "$VLLM_MODE")
+            MODE_COUNTS="$("$GSW_PUBLISH" \
+              counts "$TARGET_SHA" --model "$MODEL_ID" --repo "$SOURCE_REPO" \
+              --dep-group "$DEP_GROUP" ${one[@]+"${one[@]}"} 2>/dev/null)" || MODE_COUNTS=""
+            # The leg's totals; a mode with no row ("-": its job failed) is missing.
+            read -r SCORED ERRORS SKIPPED ROWS MISSING VLLM < <(printf '%s\n' "$MODE_COUNTS" | awk '
+              NF >= 4 && $2 == "-" { missing++; next }
+              NF >= 4 { s += $2; e += $3; k += $4; rows++; if ($5 != "-") v = $5 }
+              END { if (rows) print s, e, k, rows, missing + 0, v; else print "", "", "", 0, missing + 0, "" }') || true
+            [[ "${ROWS:-0}" -gt 0 ]] && COUNTS="$SCORED ${ERRORS:-0} ${SKIPPED:-0}"
           fi
           SCOPE=""
-          # A composed checkpoint's comment is its own, named by its folder only:
-          # the volume's paths stay off this public page.
-          [[ -n "$COS_PATH" ]] && SCOPE="cos ${COS_PATH##*/}"
+          # A run of other models than the settings' says which, each by its last
+          # part only: the volume's paths stay off this public page.
+          if [[ -n "$MODELS" ]]; then
+            names=""
+            IFS=, read -ra refs <<< "$MODELS"
+            for ref in "${refs[@]}"; do
+              name="${ref##*/}"
+              names="${names:+$names, }${name%@*}"
+            done
+            SCOPE="models $names"
+          fi
           [[ -n "$ONLY" ]] && SCOPE="${SCOPE:+$SCOPE, }only $ONLY"
+          [[ -n "$VLLM_MODE" ]] && SCOPE="${SCOPE:+$SCOPE, }vLLM mode $VLLM_MODE"
           [[ -n "$LIMIT" ]] && SCOPE="${SCOPE:+$SCOPE, }smoke of $LIMIT rows"
           case "$OUTCOME/$MODE" in
-            ran/bench) STATE=success; DESC="Benchmarked: ${SCORED:-?} cells scored, ${ERRORS:-0} failed"
-                       [[ "${ERRORS:-0}" != "0" ]] && STATE=failure ;;
+            ran/bench) STATE=success
+                       rows=""
+                       [[ "${ROWS:-0}" -gt 1 || "${MISSING:-0}" -gt 0 ]] && rows=" ${ROWS:-0} vLLM modes"
+                       DESC="Benchmarked${rows}: ${SCORED:-?} cells scored, ${ERRORS:-0} failed"
+                       [[ "${MISSING:-0}" -gt 0 ]] && DESC="$DESC, ${MISSING} mode(s) not run"
+                       [[ "${ERRORS:-0}" != "0" || "${MISSING:-0}" != "0" ]] && STATE=failure ;;
             ran/*)     STATE=success; DESC="Recorded: $MODE${RELEASE:+ ${RELEASE:0:8}}" ;;
             # A smoke is green only when every cell scored: a failed cell is what a
             # smoke exists to catch. An older harness prints no count: unknown, so
@@ -583,6 +666,10 @@ jobs:
             echo "GSW_STATUS_STATE=$STATE"
             echo "GSW_STATUS_DESC=$DESC"
             echo "GSW_BENCH_COUNTS=$COUNTS"
+            # Each vLLM mode row's counts, for the comment's table.
+            echo "GSW_BENCH_MODE_COUNTS<<GSW_MODE_COUNTS_EOF"
+            printf '%s\n' "$MODE_COUNTS"
+            echo "GSW_MODE_COUNTS_EOF"
             echo "GSW_BENCH_VLLM=$VLLM"
             echo "GSW_BENCH_DEP_GROUP=$DEP_GROUP"
             echo "GSW_BENCH_SCOPE=$SCOPE"
@@ -619,11 +706,13 @@ jobs:
           # Exit 1 is a failed check: the status below says so, and the step goes
           # on to post it. `|| rc=$?` because Actions runs this with `bash -e`.
           rc=0
-          cos=()
-          [[ -n "$COS_PATH" ]] && cos=(--cos-path "$COS_PATH")
+          # Of every vLLM mode row of the group, each against its own mode's
+          # baseline; of the one `vllm_mode` names, when given.
+          one=()
+          [[ -n "$VLLM_MODE" ]] && one=(--vllm-mode "$VLLM_MODE")
           "$GSW_PUBLISH" \
             regression "$TARGET_SHA" --model "$MODEL_ID" --repo "$SOURCE_REPO" \
-            --dep-group "$DEP_GROUP" ${cos[@]+"${cos[@]}"} --out "$report" >"$printed" 2>/dev/null || rc=$?
+            --dep-group "$DEP_GROUP" ${one[@]+"${one[@]}"} --out "$report" >"$printed" 2>/dev/null || rc=$?
           summary="$(tail -n1 "$printed")"
           case $rc in
             0) state=success ;;
@@ -640,7 +729,7 @@ jobs:
           # to the run's page.
           if [[ "$SOURCE_REPO" == "$GITHUB_REPOSITORY" ]]; then
             context="adapter-benchmark regression"
-            [[ -n "$COS_PATH" ]] && context="adapter-benchmark cos regression"
+            [[ -n "$MODELS" ]] && context="adapter-benchmark models regression"
             GSW_STATUS_CONTEXT="$context" /opt/gsw/post_status.sh \
               "$TARGET_SHA" "$state" "${summary:0:140}" "$MODEL_ID, $LABEL"
           fi

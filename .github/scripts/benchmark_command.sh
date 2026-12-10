@@ -12,10 +12,18 @@
 #   /benchmark --only answerability     some cells (intrinsic or intrinsic/technology)
 #   /benchmark --limit 20               a smoke: 20 rows per set, never recorded
 #   /benchmark --leg vllm26             one vLLM line of the commit
-#   /benchmark --cos-path /vol/x/mix    a checkpoint composed on the storage volume,
-#                                       served by the PR's commit (Task Quality only)
-#   /benchmark --cos-path ... --cos-adapters a=answerability,b=guardian_core/sr
-#                                       its adapters whose names say no cell
+#   /benchmark --vllm-mode piecewise    one vLLM mode's row of each line (default:
+#                                       every mode of the line's group)
+#   /benchmark --models /vol/x/mix,org/gs@<sha> --adapters /vol/lib
+#                                       other composed models than the runner's
+#                                       settings', and the libraries they came from
+#                                       (each a folder on the volume, or owner/name
+#                                       at a full revision)
+#   /benchmark --models ... --model-adapters a=answerability,b=guardian_core/sr
+#                                       their adapters whose names say no cell
+#                                       (--adapters and --model-adapters only
+#                                       with --models: the runner's models come
+#                                       with its own)
 #
 # Same conventions as gpu_test_command.sh, and for the same reasons:
 #   - It runs on a GitHub-hosted runner, so it is checked in rather than baked into
@@ -45,7 +53,7 @@ REPO="${GITHUB_REPOSITORY:?}"
 DEFAULT_BRANCH="${DEFAULT_BRANCH:?}"
 SCRIPT_DIR="${SCRIPT_DIR:?}"
 
-USAGE='Usage: `/benchmark [--model <id>] [--no-cache] [--only <cells>] [--limit <rows>] [--leg <vllmNN>] [--cos-path <folder> [--cos-adapters <name=intrinsic,...>]]`.'
+USAGE='Usage: `/benchmark [--model <id>] [--no-cache] [--only <cells>] [--limit <rows>] [--leg <vllmNN>] [--vllm-mode <mode>] [--models <folders or owner/name@sha>] [--adapters <same>] [--model-adapters <name=intrinsic,...>]`.'
 
 react() {
   gh api -X POST "repos/${REPO}/issues/comments/${COMMENT_ID}/reactions" \
@@ -83,7 +91,7 @@ CMD="${TOKENS[0]:-}"
 MODEL=""
 NO_CACHE=false
 # `--flag value` or `--flag=value`, each value checked for its shape.
-ONLY="" LIMIT="" LEG="" COS_PATH="" COS_ADAPTERS=""
+ONLY="" LIMIT="" LEG="" VLLM_MODE="" MODELS="" ADAPTERS="" MODEL_ADAPTERS=""
 for ((i = 1; i < ${#TOKENS[@]}; i++)); do
   case "${TOKENS[i]}" in
     --no-cache) NO_CACHE=true ;;
@@ -107,26 +115,44 @@ for ((i = 1; i < ${#TOKENS[@]}; i++)); do
       if [[ "${TOKENS[i]}" == --leg ]]; then i=$((i + 1)); LEG="${TOKENS[i]:-}"; else LEG="${TOKENS[i]#--leg=}"; fi
       [[ "$LEG" =~ ^vllm[0-9]+$ ]] || decline "\`--leg\` takes a vLLM line, e.g. vllm26." "bad --leg"
       ;;
-    --cos-path|--cos-path=*)
-      # A path on the storage volume: absolute, plain characters, no ".." (the
-      # harness checks it too, and that it is on the volume).
-      if [[ "${TOKENS[i]}" == --cos-path ]]; then i=$((i + 1)); COS_PATH="${TOKENS[i]:-}"; else COS_PATH="${TOKENS[i]#--cos-path=}"; fi
-      COS_PATH="${COS_PATH#\"}"; COS_PATH="${COS_PATH%\"}"
-      [[ "$COS_PATH" =~ ^/([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$ && "/$COS_PATH/" != */../* && "/$COS_PATH/" != */./* ]] ||
-        decline "\`--cos-path\` takes the checkpoint's absolute path on the volume." "bad --cos-path"
+    --vllm-mode|--vllm-mode=*)
+      if [[ "${TOKENS[i]}" == --vllm-mode ]]; then i=$((i + 1)); VLLM_MODE="${TOKENS[i]:-}"; else VLLM_MODE="${TOKENS[i]#--vllm-mode=}"; fi
+      [[ "$VLLM_MODE" =~ ^[a-z][a-z0-9-]{0,31}$ ]] ||
+        decline "\`--vllm-mode\` takes a vLLM mode of the benchmark, e.g. piecewise or eager." "bad --vllm-mode"
       ;;
-    --cos-adapters|--cos-adapters=*)
-      if [[ "${TOKENS[i]}" == --cos-adapters ]]; then i=$((i + 1)); COS_ADAPTERS="${TOKENS[i]:-}"; else COS_ADAPTERS="${TOKENS[i]#--cos-adapters=}"; fi
-      [[ "$COS_ADAPTERS" =~ ^[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?(,[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?)*$ ]] ||
-        decline "\`--cos-adapters\` takes name=intrinsic[/technology], comma-separated." "bad --cos-adapters"
+    --models|--models=*|--adapters|--adapters=*)
+      # Each a folder on the storage volume (absolute, plain characters, no "..")
+      # or a Hub repository at a full revision; the harness checks them too.
+      flag="${TOKENS[i]%%=*}"
+      if [[ "${TOKENS[i]}" == "$flag" ]]; then i=$((i + 1)); value="${TOKENS[i]:-}"; else value="${TOKENS[i]#*=}"; fi
+      value="${value#\"}"; value="${value%\"}"
+      IFS=, read -ra refs <<< "$value"
+      [[ ${#refs[@]} -gt 0 ]] || decline "\`$flag\` takes folders on the volume or owner/name@<sha>, comma-separated." "empty $flag"
+      for ref in "${refs[@]}"; do
+        if [[ "$ref" == /* ]]; then
+          [[ "$ref" =~ ^/([A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$ && "/$ref/" != */../* && "/$ref/" != */./* ]] ||
+            decline "\`$flag\` takes folders on the volume (absolute, no \`..\`) or owner/name@<sha>." "bad $flag"
+        else
+          [[ "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*@[0-9a-f]{40}$ ]] ||
+            decline "\`$flag\` takes a Hub repository at a full revision, owner/name@<40-character sha>." "bad $flag"
+        fi
+      done
+      if [[ "$flag" == --models ]]; then MODELS="$value"; else ADAPTERS="$value"; fi
+      ;;
+    --model-adapters|--model-adapters=*)
+      if [[ "${TOKENS[i]}" == --model-adapters ]]; then i=$((i + 1)); MODEL_ADAPTERS="${TOKENS[i]:-}"; else MODEL_ADAPTERS="${TOKENS[i]#--model-adapters=}"; fi
+      [[ "$MODEL_ADAPTERS" =~ ^[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?(,[A-Za-z0-9._-]+=[a-z0-9_]+(/[a-z0-9_]+)?)*$ ]] ||
+        decline "\`--model-adapters\` takes name=intrinsic[/technology], comma-separated." "bad --model-adapters"
       ;;
     -*) decline "\`${TOKENS[i]}\` is not a benchmark option." "unknown flag: '${TOKENS[i]}'" ;;
     *) : ;;  # prose after the command
   esac
 done
 
-[[ -z "$COS_ADAPTERS" || -n "$COS_PATH" ]] ||
-  decline "\`--cos-adapters\` is for \`--cos-path\`." "--cos-adapters without --cos-path"
+if [[ -n "$ADAPTERS$MODEL_ADAPTERS" && -z "$MODELS" ]]; then
+  decline "\`--adapters\` and \`--model-adapters\` describe the models given with them: add \`--models\`." \
+    "libraries without models"
+fi
 
 # The id ends up in an API request and a cluster job name: constrain its shape.
 if [[ -n "$MODEL" && ! "$MODEL" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]]; then
@@ -142,8 +168,10 @@ EXTRA=()
 [[ -n "$ONLY" ]] && EXTRA+=(-f only="$ONLY")
 [[ -n "$LIMIT" ]] && EXTRA+=(-f limit="$LIMIT")
 [[ -n "$LEG" ]] && EXTRA+=(-f leg="$LEG")
-[[ -n "$COS_PATH" ]] && EXTRA+=(-f cos_path="$COS_PATH")
-[[ -n "$COS_ADAPTERS" ]] && EXTRA+=(-f cos_adapters="$COS_ADAPTERS")
+[[ -n "$VLLM_MODE" ]] && EXTRA+=(-f vllm_mode="$VLLM_MODE")
+[[ -n "$MODELS" ]] && EXTRA+=(-f models="$MODELS")
+[[ -n "$ADAPTERS" ]] && EXTRA+=(-f adapters="$ADAPTERS")
+[[ -n "$MODEL_ADAPTERS" ]] && EXTRA+=(-f model_adapters="$MODEL_ADAPTERS")
 
 # The reaction comes AFTER a successful dispatch: a rocket followed by an error
 # would read as though something launched and then broke.
@@ -160,4 +188,8 @@ fi
 
 react 'rocket'
 
-echo "Dispatched adapter-benchmark.yaml (model=${MODEL:-default}, no_cache=${NO_CACHE}${ONLY:+, only=$ONLY}${LIMIT:+, limit=$LIMIT}${LEG:+, leg=$LEG}${COS_PATH:+, cos_path=${COS_PATH##*/}}) for PR #${PR_NUMBER} at ${SHA} (by ${ACTOR})"
+# A model by its last part only: a storage path stays off this public log.
+NAMES=""
+IFS=, read -ra refs <<< "$MODELS"
+for ref in ${refs[@]+"${refs[@]}"}; do name="${ref##*/}"; NAMES="${NAMES:+$NAMES }${name%@*}"; done
+echo "Dispatched adapter-benchmark.yaml (model=${MODEL:-default}, no_cache=${NO_CACHE}${ONLY:+, only=$ONLY}${LIMIT:+, limit=$LIMIT}${LEG:+, leg=$LEG}${VLLM_MODE:+, vllm_mode=$VLLM_MODE}${NAMES:+, models=$NAMES}) for PR #${PR_NUMBER} at ${SHA} (by ${ACTOR})"
