@@ -256,10 +256,9 @@ behind its Hub repo.
   `tests/integration/test_multi_switch_vllm_generate.py`,
   `tests/integration/test_multi_switch_serving_e2e.py`,
   `tests/integration/test_multi_switch_alora_cache.py`,
-  `tests/integration/test_conversation_prefix_cache.py` and
+  `tests/integration/test_conversation_prefix_cache.py`,
+  `tests/integration/test_conversation_concurrency.py` and
   `tests/vllm/test_pipeline_parallelism_equivalence.py` (2 GPUs).
-  `tests/integration/test_conversation_concurrency.py` stays out: it never
-  composes a checkpoint and needs one pre-built at `GRANITE_SWITCH_CONV_DIR`.
 
 **The rest of a breadth matrix** is release-only too: PR runs keep one
 representative case.

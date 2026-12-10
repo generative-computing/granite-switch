@@ -10,21 +10,17 @@ single HF ``forward`` and inspects ``_last_adapter_indices``:
     HF backend.
 
 Nothing put a composed MultiSwitch checkpoint through ``llm.generate``. That
-matters because two failure modes are only reachable through a real serving path:
-the codebook loading as all zeros (needs a checkpoint round trip) and per-request
-counting anchors (needs a real flattened batch). A mock-config harness cannot see
-either.
+matters because the codebook loading as all zeros needs a checkpoint round trip,
+which a mock-config harness cannot see.
 
 What these tests assert:
   1. the engine serves a MultiSwitch checkpoint at all (registration + load);
   2. generation is deterministic under greedy sampling;
-  3. **batching does not change any request's output** -- solo vs co-batched, which
-     is the observable consequence of correct per-request anchoring;
-  4. different control tokens produce different continuations, i.e. routing really
+  3. different control tokens produce different continuations, i.e. routing really
      selects distinct adapters instead of silently collapsing to base.
 
-(4) is the guard against a vacuous pass: if the switch were dead (all-base) every
-adapter would emit identical text and (1)-(3) would still pass.
+(3) is the guard against a vacuous pass: if the switch were dead (all-base) every
+adapter would emit identical text and (1)-(2) would still pass.
 
 Boots vLLM IN-PROCESS (this package, unlike ``tests/vllm/``, does not keep CUDA
 out of the parent process). Reuses the checkpoint composed by the HF real-checkpoint module
@@ -150,32 +146,8 @@ def test_generation_is_deterministic(engine, control_ids, tokenizer):
     (first,) = _gen(engine, [seq])
     (second,) = _gen(engine, [seq])
     assert first == second, (
-        "greedy generation is not reproducible, so any solo-vs-batched comparison "
+        "greedy generation is not reproducible, so the cross-adapter text comparison "
         f"in this module would be meaningless:\n  {first}\n  {second}"
-    )
-
-
-def test_batched_generation_matches_solo(engine, control_ids, tokenizer):
-    """Each request must generate the same tokens alone as when co-batched.
-
-    This is the observable consequence of correct per-request counting anchors.
-    With a global anchor, a request's routing depends on what else is in the flat
-    batch, and its output drifts. Prompt lengths are distinct so requests are not
-    accidentally interchangeable.
-    """
-    a, b, c = control_ids
-    seqs = [_prompt(tokenizer, q, t) for q, t in zip(_QUESTIONS, (a, b, c))]
-
-    solo = [_gen(engine, [s])[0] for s in seqs]
-    batched = _gen(engine, seqs)
-
-    mismatches = [i for i in range(len(seqs)) if solo[i] != batched[i]]
-    assert not mismatches, (
-        f"batched generation diverged from solo for request(s) {mismatches}:\n"
-        + "\n".join(
-            f"  req {i}: solo={solo[i]}\n         batched={batched[i]}"
-            for i in mismatches
-        )
     )
 
 

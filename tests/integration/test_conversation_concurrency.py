@@ -22,7 +22,7 @@ so it lives in ``attribute_spans`` and is unit-tested on CPU in
 ``tests/unit/test_conversation_span_attribution.py``. What remains here is
 plumbing around a live server.
 
-Markers: slow + requires_model + gpu, gated on ``GRANITE_SWITCH_E2E_MODELS=1``.
+Markers: slow + requires_model + gpu + release (run with ``pytest -m release``).
 """
 
 import json
@@ -41,20 +41,26 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.requires_model,
     pytest.mark.gpu,
-    pytest.mark.skipif(
-        os.environ.get("GRANITE_SWITCH_E2E_MODELS") != "1",
-        reason="serves a real composed checkpoint; set GRANITE_SWITCH_E2E_MODELS=1",
-    ),
+    pytest.mark.release,
 ]
 
 
-def _model_dir():
+@pytest.fixture(scope="module")
+def model_dir(tmp_path_factory):
     d = os.environ.get("GRANITE_SWITCH_CONV_DIR")
-    if not d or not os.path.exists(os.path.join(d, "config.json")):
-        pytest.skip(
-            "set GRANITE_SWITCH_CONV_DIR to a checkpoint composed with "
-            "--switch-type multi and at least two aLoRA adapters"
-        )
+    if d and os.path.exists(os.path.join(d, "config.json")):
+        return d
+    d = str(tmp_path_factory.mktemp("conv_model"))
+    build = Path(__file__).parent / "_conversation_prefix_cache_worker.py"
+    r = subprocess.run(
+        [sys.executable, str(build), "build", "--output-dir", d],
+        capture_output=True,
+        text=True,
+        timeout=9000,
+    )
+    assert r.returncode == 0, (
+        f"compose failed (exit {r.returncode})\n{r.stderr[-3000:]}"
+    )
     return d
 
 
@@ -83,8 +89,8 @@ def _run(command, model_dir, extra=()):
         return json.loads(Path(out).read_text())
 
 
-def test_two_preserve_conversations_do_not_disturb_each_other():
-    data = _run("concurrent", _model_dir())
+def test_two_preserve_conversations_do_not_disturb_each_other(model_dir):
+    data = _run("concurrent", model_dir)
     assert not data.get("error"), data["error"]
 
     solo, conc = data["arms"]["solo"], data["arms"]["conc"]
@@ -148,8 +154,8 @@ def test_two_preserve_conversations_do_not_disturb_each_other():
         )
 
 
-def test_correctness_survives_cache_eviction():
-    data = _run("evict", _model_dir(), extra=["--blocks", "16", "--turns", "4"])
+def test_correctness_survives_cache_eviction(model_dir):
+    data = _run("evict", model_dir, extra=["--blocks", "16", "--turns", "4"])
     assert not data.get("error"), data["error"]
 
     print(f"\n  cache: {data['blocks']} blocks ({data['blocks'] * 16} tokens)")
