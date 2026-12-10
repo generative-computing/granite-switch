@@ -458,9 +458,10 @@ Placement is entirely the chat template's decision. The composer writes the rule
 | LoRA | sequence position 0, before the first role marker | never | routing carries forward, so position 0 is how "applies to everything" is expressed |
 | aLoRA, user-message trigger | before the trigger text, in the *last* message containing it | only if the trigger is in this turn | the adapter was trained to switch on exactly that text |
 | aLoRA, assistant-boundary trigger | just before the generation prompt | always | fallback path, `alora_target_idx == -1` |
+| aLoRA, user-role-header trigger (`<\|start_of_role\|>user<\|end_of_role\|>`) | in place of the role marker of the *last rendered* user header | when this turn renders the last user header | PEFT / vLLM aLoRA start at the last occurrence of the invocation tokens; on 4.1 that header also opens a group of tool results |
 
 ```python
-# two-pass Jinja placement -- src/granite_switch/composer/tokenizer_setup.py:302-311
+# two-pass Jinja placement -- src/granite_switch/composer/tokenizer_setup.py (configure_chat_template)
 pass 1  (before the message loop)  scan for the last user message containing the decoded
                                    invocation text; store its index in ns.alora_target_idx
                                    (stays -1 when not found)
@@ -468,7 +469,16 @@ pass 2  (inside the loop)          when the current message is the target, split
                                    the invocation text and rejoin with the control token
                                    inserted before the final occurrence
 fallback (before add_generation_prompt)  fires when alora_target_idx == -1
+role header (around the loop; only composed in for such an adapter)
+                                   the loop renders into _gs_role_body; the last occurrence of
+                                   the user header in it becomes <|name|> + header minus its
+                                   role marker. Pass 1, pass 2 and the fallback skip the adapter.
+                                   (_wrap_message_loop_for_role_header_alora; granite_format only)
 ```
+
+A user-role-header trigger is template markup, never message content, so pass 1 cannot find it, and the fallback would switch the adapter on at the assistant header, one turn later than it was trained. The role-header placement follows the rendered text rather than the message roles. That is what PEFT matches too: the header inside a message's content tokenizes to the same special tokens.
+
+Any other aLoRA trigger that contains template markup is rejected when the model is composed. This covers another role's header, part of a header, a header followed by text, and a sequence across a turn boundary. Such a trigger is never found in message content, so it would silently take the fallback and switch on at the generation prompt. The three supported forms are text inside the last user message, the user role header, and the start of the assistant generation prompt.
 
 ### Why a rendered aLoRA reads `<|unc|>certainty>`
 

@@ -34,7 +34,9 @@ auto-detected from the base tokenizer's template at compose time (see
 | `chatml` | 4.2 | `<\|im_start\|>ROLE\n` … `<\|im_end\|>`, plus a `<think>` block | untied |
 
 Adapter control-token injection (LoRA prefix, ALoRA user-message invocation,
-ALoRA assistant-boundary fallback) works identically for both formats. Both
+ALoRA assistant-boundary fallback) works identically for both formats. ALoRA
+user-role-header invocation (`alora_invocation_tokens` = the user turn's header)
+is `granite_format` only; the composer rejects it on a `chatml` base. Both
 `chatml` bases set `tie_word_embeddings: false`; the composer preserves the
 distinct LM head.
 

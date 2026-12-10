@@ -68,6 +68,16 @@ class TemplateFormat:
         ns_merge_last: When True, merge adapter vars into the *last*
             ``{%- set ns = namespace(...) %}`` (ChatML redefines ns after the
             system split); when False, the first (granite_format).
+        user_role_header: The rendered header that opens a user turn. An aLoRA
+            whose decoded ``alora_invocation_tokens`` equal it is activated at
+            the role header itself (see :data:`ALORA_SITE_ROLE_HEADER`).
+        assistant_role_header: The rendered header that opens the assistant
+            turn, i.e. the start of the generation prompt, where the ALoRA
+            fallback places the control token.
+        markup_markers: The template's control strings (role open / close,
+            end of turn). An aLoRA invocation containing one is template markup
+            rather than message content (see
+            :func:`_alora_markup_invocation_is_placeable`).
     """
 
     name: str
@@ -78,6 +88,9 @@ class TemplateFormat:
     skip_once_re_merged: str
     user_role_anchor_re: str
     ns_merge_last: bool
+    user_role_header: str
+    assistant_role_header: str
+    markup_markers: tuple[str, ...]
 
 
 _GRANITE_FORMAT = TemplateFormat(
@@ -91,6 +104,9 @@ _GRANITE_FORMAT = TemplateFormat(
     skip_once_re_merged=r"\{\{-\s*'<\|start_of_role\|>([^']*)'((?:\s*\+\s*[^}]+?)?)\s*\}\}",
     user_role_anchor_re=r"(\{%- if \(message\.role == 'user'\) or)",
     ns_merge_last=False,
+    user_role_header="<|start_of_role|>user<|end_of_role|>",
+    assistant_role_header="<|start_of_role|>assistant<|end_of_role|>",
+    markup_markers=("<|start_of_role|>", "<|end_of_role|>", "<|end_of_text|>"),
 )
 
 _CHATML_FORMAT = TemplateFormat(
@@ -110,6 +126,9 @@ _CHATML_FORMAT = TemplateFormat(
     ),
     user_role_anchor_re=r"(\{%- elif message\.role == \"user\" or)",
     ns_merge_last=True,
+    user_role_header="<|im_start|>user\n",
+    assistant_role_header="<|im_start|>assistant\n",
+    markup_markers=("<|im_start|>", "<|im_end|>"),
 )
 
 
@@ -152,6 +171,45 @@ ANCHOR_MODE_SR = "sr"
 #: Placement mode where the control token is emitted as the very last token,
 #: after the last turn's close (probe slot, manifest ``kind``).
 ANCHOR_MODE_PROBE = "probe"
+
+#: ALoRA invocation site for an adapter whose ``alora_invocation_tokens`` are the
+#: user-turn role header itself (Granite 4.1: ``<|start_of_role|>user<|end_of_role|>``).
+#: That header is template markup, never message content, so Pass 1 cannot find
+#: it and the assistant-header fallback would activate the adapter one turn too
+#: late. PEFT / vLLM aLoRA activate at the LAST occurrence of the invocation
+#: sequence in the prompt, i.e. the last rendered user header -- which on the
+#: 4.1 template is either the last user message or the header the template
+#: writes for a group of tool results. The composed template therefore renders
+#: the message loop, then replaces the role marker of that last header with the
+#: control token (see :func:`_wrap_message_loop_for_role_header_alora`).
+ALORA_SITE_ROLE_HEADER = "role_header"
+
+
+def _alora_markup_invocation_is_placeable(
+    invocation_text: str, fmt: TemplateFormat
+) -> bool:
+    """Whether the composed template can place an aLoRA with this invocation.
+
+    PEFT and vLLM aLoRA activate at the last occurrence of the invocation
+    sequence. The composed template puts the control token there for three
+    kinds of invocation: text inside the last user message (Pass 1/2; contains
+    no template markup), the user role header (:data:`ALORA_SITE_ROLE_HEADER`),
+    and the start of the assistant generation prompt (the fallback, which
+    replaces the generation prompt's role-open marker). Any other invocation
+    containing template markup -- another role's header, part of a header, a
+    header followed by text, or a sequence across a turn boundary -- is never
+    found in message content, so it would silently take the fallback and
+    activate at the generation prompt instead.
+    """
+    if not any(marker in invocation_text for marker in fmt.markup_markers):
+        return True
+    if invocation_text == fmt.user_role_header:
+        return True
+    generation_prompt = fmt.assistant_role_header
+    return invocation_text.startswith(fmt.role_open_marker) and (
+        generation_prompt.startswith(invocation_text)
+        or invocation_text.startswith(generation_prompt)
+    )
 
 
 def _load_alora_invocation_token_ids(adapter_path: str) -> list[int]:
@@ -889,6 +947,127 @@ def _wrap_message_loop_for_history_adapters(
     return wrapped
 
 
+def _wrap_message_loop_for_role_header_alora(
+    template: str, loop_var_source: str
+) -> str:
+    """Place a role-header aLoRA's control token at the LAST rendered user header.
+
+    PEFT and vLLM aLoRA activate an adapter at the last occurrence of its
+    ``alora_invocation_tokens`` in the prompt. When those tokens are the user
+    role header (:data:`ALORA_SITE_ROLE_HEADER`), the occurrence is template
+    markup: the header of the last user message, or the header the template
+    writes before a group of tool results. Which message produced the last one
+    depends on the template's own branches, so rather than re-deriving them, the
+    message loop renders into ``_gs_role_body`` and the last occurrence of the
+    header in that text is rewritten, exactly as Pass 2 rewrites content: the
+    control token, then the header minus its first token's characters (the
+    runtime token exchange swaps the control token back to that first token, the
+    role-open marker, so the decoder sees the base sequence while the switch
+    routes from the header on).
+
+    The rewrite is gated on the active adapter being a role-header aLoRA; for
+    any other adapter (or none) the captured text is emitted unchanged, so the
+    render is byte-identical to the unwrapped template. The capture holds the
+    whole loop, so the loop's own ``continue`` / ``break`` / ``else`` are
+    unaffected. A ``{% generation %}`` block inside the loop is rejected: HF's
+    assistant-mask offsets would be taken from text not yet printed.
+
+    Raises:
+        ValueError: If the template does not parse, has no main message loop
+            with a matching ``endfor``, uses ``{% generation %}`` in it, or the
+            tag scan misread a comment or string as the loop.
+    """
+    try:
+        tree = _TEMPLATE_PARSE_ENV.parse(template)
+    except jinja2.TemplateSyntaxError as exc:
+        raise ValueError(
+            f"The chat template does not parse ({exc}), so the role-header aLoRA "
+            f"placement cannot be added to it."
+        ) from exc
+    loop = _message_loop_node(tree, loop_var_source)
+    if loop is not None and any(
+        _is_generation_block(node)
+        for body_node in loop.body
+        for node in [body_node, *body_node.find_all(jinja2.nodes.Scope)]
+    ):
+        raise ValueError(
+            f"The chat template's message loop uses a {{% generation %}} block, "
+            f"which the role-header aLoRA placement does not support "
+            f"(line {loop.lineno})."
+        )
+    open_tag = re.search(
+        r"\{%[-+]?\s*for message in " + re.escape(loop_var_source) + r"\s*[-+]?%\}",
+        template,
+    )
+    if open_tag is None:
+        raise ValueError(
+            f"No '{{%- for message in {loop_var_source} %}}' loop in the chat "
+            f"template, so the role-header aLoRA placement has nothing to wrap."
+        )
+    depth = 1
+    for tag in _FOR_TAG_RE.finditer(template, open_tag.end()):
+        depth += 1 if tag.group(1) == "for" else -1
+        if depth == 0:
+            close_at = tag.start()
+            break
+    else:
+        raise ValueError(
+            "The chat template's message loop has no matching endfor, so the "
+            "role-header aLoRA placement has nothing to wrap."
+        )
+    close_end = template.find("%}", close_at) + len("%}")
+
+    # The opening tag copies the loop tag's leading whitespace control, so text
+    # before the loop is trimmed (or kept) exactly as before. Every other added
+    # tag sits directly against a tag or uses ``-`` on its own side only.
+    lead = open_tag.group(0)[2] if open_tag.group(0)[2] in "-+" else ""
+    site = ALORA_SITE_ROLE_HEADER
+    emit = (
+        "{%- if ns.adapter_token and ns.adapter_type == 'alora'"
+        " and ns.adapter_invocation_site == '" + site + "' %}"
+        "{%- set _gs_role_parts = _gs_role_body.rsplit(ns.adapter_invocation_text, 1) %}"
+        "{%- if _gs_role_parts | length > 1 %}"
+        "{{- _gs_role_parts[0] + ns.adapter_token"
+        " + ns.adapter_invocation_text[ns.adapter_invocation_drop_chars:]"
+        " + _gs_role_parts[1] }}"
+        "{%- else %}{{- _gs_role_body }}{%- endif %}"
+        "{%- else %}{{- _gs_role_body }}{%- endif %}"
+    )
+    wrapped = (
+        template[: open_tag.start()]
+        + "{%"
+        + lead
+        + " set _gs_role_body %}"
+        + template[open_tag.start() : close_end]
+        + "{%- endset %}"
+        + emit
+        + template[close_end:]
+    )
+
+    try:
+        wrapped_tree = _TEMPLATE_PARSE_ENV.parse(wrapped)
+    except jinja2.TemplateSyntaxError as exc:
+        raise ValueError(
+            f"Wrapping the chat template's message loop for the role-header aLoRA "
+            f"placement produced a template that does not parse ({exc}). The "
+            f"loop's endfor was probably mis-identified, e.g. one inside a comment "
+            f"or a string."
+        ) from exc
+    captured = [
+        node
+        for node in wrapped_tree.find_all(jinja2.nodes.AssignBlock)
+        if isinstance(node.target, jinja2.nodes.Name)
+        and node.target.name == "_gs_role_body"
+    ]
+    if len(captured) != 1 or _message_loop_node(captured[0], loop_var_source) is None:
+        raise ValueError(
+            "Wrapping the chat template's message loop for the role-header aLoRA "
+            "placement wrapped text that is not the loop itself, e.g. a copy of "
+            "it inside a comment or a string."
+        )
+    return wrapped
+
+
 def add_control_tokens(
     tokenizer,
     discovered_adapters: list[tuple[str | None, str, str, str | None]],
@@ -1373,6 +1552,11 @@ def configure_chat_template(
       requirement-checker), or right before the generation prompt for adapters
       whose invocation sequence is the assistant role token sequence and
       therefore does not appear in any user message.
+    * **ALoRA, user-role-header invocation** (``alora_invocation_tokens`` decode
+      to the template's user header, e.g. ``<|start_of_role|>user<|end_of_role|>``):
+      the token replaces the role marker of the LAST rendered user header, the
+      same position PEFT / vLLM aLoRA activate at (last occurrence of the
+      invocation sequence). See :data:`ALORA_SITE_ROLE_HEADER`.
 
     ALoRA placement uses a two-pass Jinja2 approach embedded in the template:
 
@@ -1385,6 +1569,10 @@ def configure_chat_template(
     * **Fallback** (before ``add_generation_prompt``): fires when
       ``ns.alora_target_idx == -1``, covering adapters whose invocation
       sequence is the assistant role tokens.
+    * **Role header** (only composed in when such an adapter is present): the
+      message loop renders into a variable, and the last occurrence of the
+      header in that text gets the control token in place of its role marker.
+      Pass 1, Pass 2 and the fallback skip these adapters.
 
     The injection targets Granite-specific template patterns
     (``namespace()``, ``add_generation_prompt``, etc.).  The caller is
@@ -1411,6 +1599,20 @@ def configure_chat_template(
         return None, {}
 
     base_chat_template = tokenizer.chat_template
+
+    # Detect the template family so all injection is format-driven rather than
+    # hardcoded to the granite_format role markers. Unknown templates are left verbatim.
+    # Detected before the adapter mapping: an aLoRA whose invocation is the
+    # format's user header is classified against it.
+    fmt = detect_template_format(base_chat_template)
+    if fmt is None:
+        raise ValueError(
+            "Chat template uses an unrecognized role-marker format "
+            "(neither <|im_start|> nor <|start_of_role|> found). Adapter control "
+            "tokens cannot be auto-inserted, so the composed checkpoint would ship "
+            "with adapters that can never be activated via adapter_name=. Failing "
+            "at compose time rather than producing a silently-broken checkpoint."
+        )
 
     # Build adapter mapping. Adapters that declare an activation point (``alora``
     # or ``sr``) carry an anchor in their adapter_config.json; resolving it also
@@ -1457,6 +1659,20 @@ def configure_chat_template(
             if mode == ANCHOR_MODE_SR:
                 sr_anchors.add(anchor_text)
             else:
+                if not _alora_markup_invocation_is_placeable(anchor_text, fmt):
+                    raise ValueError(
+                        f"Adapter '{adapter_name}' at {adapter_path} has "
+                        f"alora_invocation_tokens that decode to {anchor_text!r}, "
+                        f"which contains chat-template markup the composer cannot "
+                        f"place. Supported aLoRA invocations are text inside the "
+                        f"last user message (e.g. '### DECISION'), the user role "
+                        f"header {fmt.user_role_header!r}, or the start of the "
+                        f"assistant generation prompt "
+                        f"{fmt.assistant_role_header!r}. Any other markup would "
+                        f"activate the adapter at the generation prompt instead "
+                        f"of where PEFT / vLLM aLoRA activate it (the last "
+                        f"occurrence of the invocation)."
+                    )
                 entry["invocation_text"] = anchor_text
                 # Chars the first invocation token spans; Pass 2 drops exactly
                 # these from the tail so the runtime embedding swap does not
@@ -1469,7 +1685,26 @@ def configure_chat_template(
                 entry["invocation_drop_chars"] = str(
                     _alora_invocation_drop_chars(first_invocation_id, tokenizer)
                 )
+                if anchor_text == fmt.user_role_header:
+                    if fmt.name != _GRANITE_FORMAT.name:
+                        raise ValueError(
+                            f"Adapter '{adapter_name}' at {adapter_path} is invoked by "
+                            f"the user role header {anchor_text!r}. Role-header "
+                            f"invocation is implemented for the granite_format "
+                            f"(<|start_of_role|>) template only, not {fmt.name}."
+                        )
+                    entry["invocation_site"] = ALORA_SITE_ROLE_HEADER
         adapter_mapping[adapter_name] = entry
+    role_header_adapters = [
+        name
+        for name, info in adapter_mapping.items()
+        if info.get("invocation_site") == ALORA_SITE_ROLE_HEADER
+    ]
+    if role_header_adapters and sr_anchors:
+        raise ValueError(
+            f"Role-header aLoRA adapters {role_header_adapters} cannot share a "
+            f"checkpoint with Shadow Residual adapters."
+        )
 
     if len(sr_anchors) > 1:
         raise ValueError(
@@ -1485,11 +1720,16 @@ def configure_chat_template(
         # the invocation text) / sr (replaces the generation-prompt anchor) /
         # probe (very last token, after the last turn's close).
         if "invocation_text" in info:
+            site = (
+                f", 'invocation_site': '{info['invocation_site']}'"
+                if "invocation_site" in info
+                else ""
+            )
             mapping_entries.append(
                 f"    '{adapter_name}': {{'token': '{info['token']}', "
                 f"'type': '{info['type']}', "
                 f"'invocation_text': '{info['invocation_text']}', "
-                f"'invocation_drop_chars': {info['invocation_drop_chars']}}}"
+                f"'invocation_drop_chars': {info['invocation_drop_chars']}{site}}}"
             )
         else:
             mapping_entries.append(
@@ -1504,12 +1744,16 @@ def configure_chat_template(
 {%- set adapter_type = '' %}
 {%- set adapter_invocation_text = '' %}
 {%- set adapter_invocation_drop_chars = 1 %}
+{%- set adapter_invocation_site = '' %}
 {%- if adapter_name is defined and adapter_name in adapter_map %}
 {%- set adapter_token = adapter_map[adapter_name]['token'] %}
 {%- set adapter_type = adapter_map[adapter_name]['type'] %}
 {%- if adapter_map[adapter_name]['type'] == 'alora' %}
 {%- set adapter_invocation_text = adapter_map[adapter_name]['invocation_text'] %}
 {%- set adapter_invocation_drop_chars = adapter_map[adapter_name]['invocation_drop_chars'] %}
+{%- if 'invocation_site' in adapter_map[adapter_name] %}
+{%- set adapter_invocation_site = adapter_map[adapter_name]['invocation_site'] %}
+{%- endif %}
 {%- endif %}
 {%- endif %}
 {#- A probe reads its verdict at the marker, so nothing may follow it:
@@ -1521,17 +1765,6 @@ def configure_chat_template(
 
 """
 
-    # Detect the template family so all injection is format-driven rather than
-    # hardcoded to the granite_format role markers. Unknown templates are left verbatim.
-    fmt = detect_template_format(base_chat_template)
-    if fmt is None:
-        raise ValueError(
-            "Chat template uses an unrecognized role-marker format "
-            "(neither <|im_start|> nor <|start_of_role|> found). Adapter control "
-            "tokens cannot be auto-inserted, so the composed checkpoint would ship "
-            "with adapters that can never be activated via adapter_name=. Failing "
-            "at compose time rather than producing a silently-broken checkpoint."
-        )
     marker = fmt.role_open_marker
     content_var = fmt.content_accessor
 
@@ -1561,8 +1794,12 @@ def configure_chat_template(
         """{#- ALoRA Pass 1: find the last user message containing the invocation text.
      ns.alora_target_idx stays -1 when the invocation sequence is the assistant role
      token sequence (not present in any user message); the fallback insertion below
-     handles that case. -#}
-{%- if ns.adapter_type == 'alora' and ns.adapter_invocation_text %}
+     handles that case. A role-header invocation is template markup, not content:
+     it is skipped here (alora_target_idx stays -1, so Pass 2 is a no-op too) and
+     placed by the role-header wrap of the message loop. -#}
+{%- if ns.adapter_type == 'alora' and ns.adapter_invocation_text and ns.adapter_invocation_site != '"""
+        + ALORA_SITE_ROLE_HEADER
+        + """' %}
     {%- for _msg in """
         + fmt.loop_var_source
         + """ %}
@@ -1638,15 +1875,20 @@ def configure_chat_template(
     # the generation prompt is ``<|im_start|>assistant\\n<think>...`` so the
     # suppressed marker is ``<|im_start|>`` and the trailing ``assistant\\n<think>``
     # is preserved.
-    alora_insertion = """{#- ALoRA fallback: insert activation token right before generation prompt.
+    alora_insertion = (
+        """{#- ALoRA fallback: insert activation token right before generation prompt.
      Only fires when Pass 1 found no user message with the invocation text
      (alora_target_idx == -1), meaning the adapter activates at the assistant
-     role token boundary rather than inside a user message. -#}
-{%- if ns.adapter_token and ns.adapter_type == 'alora' and ns.alora_target_idx == -1 %}
+     role token boundary rather than inside a user message. Never fires for a
+     role-header invocation, which the message-loop wrap places instead. -#}
+{%- if ns.adapter_token and ns.adapter_type == 'alora' and ns.alora_target_idx == -1 and ns.adapter_invocation_site != '"""
+        + ALORA_SITE_ROLE_HEADER
+        + """' %}
 {{- ns.adapter_token }}
 {%- set ns.skip_next_role_marker = true %}
 {%- endif %}
 """
+    )
 
     # Build the modified template
     modified_chat_template = adapter_map_def + adapter_lookup + base_chat_template
@@ -1671,6 +1913,7 @@ def configure_chat_template(
             "\n                       adapter_type=adapter_type,"
             "\n                       adapter_invocation_text=adapter_invocation_text,"
             "\n                       adapter_invocation_drop_chars=adapter_invocation_drop_chars,"
+            "\n                       adapter_invocation_site=adapter_invocation_site,"
             "\n                       alora_target_idx=-1,"
             # history_adapters state (SR only): the assistant message being visited.
             + ("\n                       assistant_idx=0," if sr_anchors else "")
@@ -1828,6 +2071,13 @@ def configure_chat_template(
     else:
         modified_chat_template += "\n" + alora_insertion
 
+    # Role-header aLoRA placement: only composed in when such an adapter exists,
+    # so every other checkpoint's template keeps its exact shape.
+    if role_header_adapters:
+        modified_chat_template = _wrap_message_loop_for_role_header_alora(
+            modified_chat_template, fmt.loop_var_source
+        )
+
     # Shadow Residual placement: rewrite the generation prompt so its final
     # token (the adapter's ``last_context_token``) is emitted as the control
     # token instead. Runs before the skip-once wrappers below so it sees the
@@ -1937,6 +2187,11 @@ def configure_chat_template(
                     f" (its last_context_token '{anchor}' is absent from some "
                     f"render paths; '{sr_site}' is common to all of them)"
                 )
+        elif info.get("invocation_site") == ALORA_SITE_ROLE_HEADER:
+            placement = (
+                f"replacing the role marker of the last rendered "
+                f"'{info['invocation_text']}' (last occurrence, as PEFT aLoRA)"
+            )
         elif "invocation_text" in info:
             placement = f"before '{info['invocation_text']}' in last user message"
         elif info["type"] == ANCHOR_MODE_ALORA:
@@ -1951,6 +2206,11 @@ def configure_chat_template(
         "  - ALoRA tokens (user-message invocation): before invocation text in last user message"
     )
     print("  - ALoRA tokens (role-token invocation): before generation prompt")
+    if role_header_adapters:
+        print(
+            "  - ALoRA tokens (user-role-header invocation): replace the role marker "
+            "of the last rendered user header"
+        )
     if sr_replacements:
         print(
             f"  - SR tokens: substituted for {sr_site!r} in all "

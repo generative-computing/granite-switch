@@ -36,6 +36,15 @@ This project uses [semantic versioning](https://semver.org/).
   tests.
 - GPU ASR tests no longer assert transcript text, which is model quality, not
   something these tests own.
+- An aLoRA whose `alora_invocation_tokens` are the user role header
+  (`<|start_of_role|>user<|end_of_role|>`) now activates at the last rendered
+  user header, where PEFT and vLLM aLoRA activate it. The composer put its
+  control token before the generation prompt, one turn late. granite_format
+  templates only.
+- Composing an aLoRA whose invocation contains other chat-template markup (e.g.
+  the system header, part of a header, or a header followed by text) now fails
+  with an error. Such an adapter composed without complaint and activated at the
+  generation prompt, not where PEFT and vLLM aLoRA activate it.
 
 ## [0.1.0] — MVP
 
