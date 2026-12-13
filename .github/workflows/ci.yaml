@@ -15,9 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The default interpreter (.python-version), so the uv-lock hook finds a
+      # final 3.14 instead of downloading the pre-release build uv 0.8.4 knows.
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.14"
 
       # Run the exact same hooks as the local pre-commit stage (ruff, toml/yaml
       # validity, link/import validation, SPDX headers, whitespace/EOF, uv-lock,
@@ -49,9 +51,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        # 3.14 is also the default interpreter (.python-version) for local
+        # `uv sync` and the GPU pods; setup-uv's python-version overrides it here.
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v4
+
+      # uv 0.8.4 only knows a 3.14 release candidate; with a final interpreter on
+      # PATH it uses that rather than downloading one.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
 
       # Keep `version` equal to the uv-pre-commit `rev` in .pre-commit-config.yaml.
       - uses: astral-sh/setup-uv@v5

@@ -33,6 +33,10 @@ Or via pip: `pip install uv`
    cd granite-switch
    uv sync --group dev
    ```
+   > `uv sync` uses Python 3.14, the interpreter pinned in `.python-version` (uv downloads it if
+   > it is missing). Any of 3.11–3.14 works: pass `--python 3.12` or set `UV_PYTHON` to use another. pyenv reads the same file, so pyenv users need a 3.14
+   > (`pyenv install 3.14`) or `PYENV_VERSION` set, or `python` (and the pre-commit hooks) won't resolve.
+
    > **On macOS (or any machine without a CUDA GPU):** the `dev` group pulls in vLLM + CUDA,
    > which have no macOS wheels, so `uv sync --group dev` fails. Install the CPU-only subset
    > instead — enough for unit, HF, and compose work:
