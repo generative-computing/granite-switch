@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Granite Switch decision adapters on vLLM's native ``/v1/systemone`` route.
 
-vLLM 0.32 reads a labelled question as the reply's first token and softmaxes over the
+vLLM 0.32+ reads a labelled question as the reply's first token and softmaxes over the
 option-label logprobs. It knows nothing of Granite Switch adapters: its
 ``READ_STRATEGIES`` does not list our architectures, and its read never passes an
 ``adapter_name`` to the chat template, so it would read the base model's guess.
@@ -21,8 +21,10 @@ inserts the strategy into ``READ_STRATEGIES``.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import math
+from types import ModuleType
 from typing import Any
 
 from granite_switch.config import VLLM_ARCHITECTURES
@@ -44,9 +46,15 @@ try:  # vLLM's logger when available; the stdlib one keeps this importable on CP
 except ImportError:
     logger = logging.getLogger(__name__)
 
-#: The vLLM line that moved the strategies out of this path.
-_MOVED_IN = (0, 33)
-_STRATEGIES = "vllm.entrypoints.generate.structured_decisions.strategies"
+#: Where vLLM keeps ``strategies`` and ``question_types``, newest first: 0.33 moved
+#: them out of the 0.32 package with their API unchanged.
+DECISION_PACKAGES = (
+    "vllm.entrypoints.openai.decisions",
+    "vllm.entrypoints.generate.structured_decisions",
+)
+#: Arrived with the structured-decisions API (0.32) and has not moved since, so its
+#: presence without either package above means the API moved again.
+_LABEL_READS = "vllm.entrypoints.generate.label_reads"
 #: Caller ``chat_template_kwargs`` keys a read accepts; the template renders the rest
 #: unescaped, and ``adapter_name`` is checked against the declared decision adapters.
 _CALLER_KWARGS = frozenset({"adapter_name", "enable_thinking"})
@@ -72,22 +80,42 @@ def load_decision_specs(hf_config) -> tuple[str | None, dict[str, dict]]:
     )
 
 
+def _decision_modules() -> tuple[ModuleType, ModuleType]:
+    """``(strategies, question_types)`` from the first package this vLLM has.
+
+    Raises ImportError when it has neither.
+    """
+    for package in DECISION_PACKAGES:
+        try:
+            strategies = importlib.import_module(f"{package}.strategies")
+        except ImportError:
+            continue
+        return strategies, importlib.import_module(f"{package}.question_types")
+    raise ImportError(f"no vLLM structured-decisions package among {DECISION_PACKAGES}")
+
+
+def _module_exists(name: str) -> bool:
+    try:
+        importlib.import_module(name)
+    except ImportError:
+        return False
+    return True
+
+
 def _build_strategy_class():
     """Build the class lazily: the base classes exist only on vLLM >= 0.32."""
     from vllm.entrypoints.generate.label_reads import next_token_label_reads
-    from vllm.entrypoints.generate.structured_decisions.question_types import (
-        LABELS,
-        StructuredDecisionError,
-        label_softmax,
-    )
-    from vllm.entrypoints.generate.structured_decisions.strategies import (
-        DecisionLimits,
-        NextTokenStrategy,
-        QuestionRead,
-        ReadContext,
-        ReadStrategy,
-        prompt_tail,
-    )
+
+    strategies, question_types = _decision_modules()
+    LABELS = question_types.LABELS
+    StructuredDecisionError = question_types.StructuredDecisionError
+    label_softmax = question_types.label_softmax
+    DecisionLimits = strategies.DecisionLimits
+    NextTokenStrategy = strategies.NextTokenStrategy
+    QuestionRead = strategies.QuestionRead
+    ReadContext = strategies.ReadContext
+    ReadStrategy = strategies.ReadStrategy
+    prompt_tail = strategies.prompt_tail
 
     class GraniteSwitchDecisionStrategy(NextTokenStrategy):
         """Reads a Granite Switch decision adapter, as its spec declares."""
@@ -136,8 +164,8 @@ def _build_strategy_class():
                 self.label_pools[name] = build_label_pool(tok, spec["labels"])
 
         def limits(self) -> DecisionLimits:
-            # vLLM 0.32's build_question caps a question at min(max_options, its own
-            # label set): A..Z for choice. A wider pool cannot be served, so it is not
+            # vLLM's build_question caps a question at min(max_options, its own label
+            # set): A..Z for choice. A wider pool cannot be served, so it is not
             # advertised (see docs/DECISION_ADAPTERS.md, "Limits").
             widest = max((len(p) for p in self.label_pools.values()), default=0)
             cap = len(LABELS)
@@ -268,38 +296,24 @@ def _build_strategy_class():
     return GraniteSwitchDecisionStrategy
 
 
-def _vllm_version() -> tuple[int, ...] | None:
-    try:
-        import vllm
-    except ImportError:
-        return None
-    parts = []
-    for part in str(getattr(vllm, "__version__", "")).split(".")[:2]:
-        if not part.isdigit():
-            return None
-        parts.append(int(part))
-    return tuple(parts)
-
-
 def register_structured_decisions() -> None:
     """Insert the decision strategy into vLLM's ``READ_STRATEGIES``.
 
     Called by vLLM's plugin system at startup (``vllm.general_plugins``); re-entrant.
     A no-op on vLLM lines before the structured-decisions API (< 0.32). On a line that
-    moved it (>= 0.33) it warns: the plugin then serves no decisions.
+    has the API somewhere this module does not know, it warns: the plugin then serves
+    no decisions.
     """
     try:
-        from vllm.entrypoints.generate.structured_decisions.strategies import (
-            READ_STRATEGIES,
-        )
+        strategies, _ = _decision_modules()
     except ImportError:
-        version = _vllm_version()
-        if version is not None and version >= _MOVED_IN:
+        if _module_exists(_LABEL_READS):
             logger.warning(
-                "vLLM %s has no %s; the Granite Switch decision strategy is NOT "
-                "registered and /v1/systemone will not serve decision adapters",
-                ".".join(map(str, version)),
-                _STRATEGIES,
+                "this vLLM has %s but no structured-decisions strategies in any of "
+                "%s; the Granite Switch decision strategy is NOT registered and "
+                "/v1/systemone will not serve decision adapters",
+                _LABEL_READS,
+                ", ".join(DECISION_PACKAGES),
             )
         else:
             logger.debug("vLLM has no structured-decisions API; nothing to register")
@@ -307,7 +321,7 @@ def register_structured_decisions() -> None:
 
     strategy = _build_strategy_class()
     for arch in VLLM_ARCHITECTURES:
-        READ_STRATEGIES[arch] = strategy
+        strategies.READ_STRATEGIES[arch] = strategy
     logger.info(
         "Granite Switch decision strategy registered for %s",
         ", ".join(VLLM_ARCHITECTURES),

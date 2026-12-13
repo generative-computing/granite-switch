@@ -3,8 +3,9 @@
 
 ``REFERENCE_BLOCK`` is the io.yaml ``decision:`` block the Granite Switch 4.1-8b
 decision adapter needs (the layout it was trained on). ``install_fake_vllm`` puts a
-minimal fake of vLLM 0.32's structured-decisions modules into ``sys.modules`` so the
-real ``GraniteSwitchDecisionStrategy`` runs on CPU; ``load_strategy_module`` imports
+minimal fake of vLLM's structured-decisions modules into ``sys.modules``, under the
+0.33+ package or the 0.32 one, so the real ``GraniteSwitchDecisionStrategy`` runs on
+CPU; ``load_strategy_module`` imports
 ``granite_switch/vllm/structured_decisions.py`` by path so the vLLM backend package
 (torch, the model stack) is not pulled in.
 """
@@ -43,8 +44,11 @@ REFERENCE_BLOCK = {
     },
 }
 
-STRATEGIES = "vllm.entrypoints.generate.structured_decisions.strategies"
-QUESTION_TYPES = "vllm.entrypoints.generate.structured_decisions.question_types"
+PACKAGE_033 = "vllm.entrypoints.openai.decisions"
+PACKAGE_032 = "vllm.entrypoints.generate.structured_decisions"
+PACKAGES = (PACKAGE_033, PACKAGE_032)
+STRATEGIES = f"{PACKAGE_033}.strategies"
+QUESTION_TYPES = f"{PACKAGE_033}.question_types"
 LABEL_READS = "vllm.entrypoints.generate.label_reads"
 
 
@@ -69,12 +73,13 @@ class FakeStructuredDecisionError(ValueError):
     pass
 
 
-def install_fake_vllm(monkeypatch, tok, winners=()):
-    """Install the fake modules; ``winners[k]`` is the label token id the k-th engine
-    read favours. Returns the module dict (``[LABEL_READS].seen`` holds the engine
-    inputs, each ``{"messages", "request", "prompt_ids"}``)."""
+def install_fake_vllm(monkeypatch, tok, winners=(), package=PACKAGE_033):
+    """Install the fake modules under ``package``; ``winners[k]`` is the label token
+    id the k-th engine read favours. Returns the module dict, keyed by module name
+    (``[LABEL_READS].seen`` holds the engine inputs, each ``{"messages", "request",
+    "prompt_ids"}``)."""
     winners = list(winners)
-    strategies = types.ModuleType(STRATEGIES)
+    strategies = types.ModuleType(f"{package}.strategies")
     strategies.READ_STRATEGIES = {}
 
     class ReadStrategy:
@@ -128,7 +133,7 @@ def install_fake_vllm(monkeypatch, tok, winners=()):
     strategies.ReadContext = SimpleNamespace
     strategies.prompt_tail = prompt_tail
 
-    question_types = types.ModuleType(QUESTION_TYPES)
+    question_types = types.ModuleType(f"{package}.question_types")
     question_types.StructuredDecisionError = FakeStructuredDecisionError
     question_types.LABELS = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ")  # as in vLLM 0.32
 
@@ -165,15 +170,18 @@ def install_fake_vllm(monkeypatch, tok, winners=()):
         "vllm": types.ModuleType("vllm"),
         "vllm.entrypoints": types.ModuleType("vllm.entrypoints"),
         "vllm.entrypoints.generate": types.ModuleType("vllm.entrypoints.generate"),
-        "vllm.entrypoints.generate.structured_decisions": types.ModuleType(
-            "vllm.entrypoints.generate.structured_decisions"
-        ),
-        STRATEGIES: strategies,
-        QUESTION_TYPES: question_types,
+        "vllm.entrypoints.openai": types.ModuleType("vllm.entrypoints.openai"),
+        package: types.ModuleType(package),
+        f"{package}.strategies": strategies,
+        f"{package}.question_types": question_types,
         LABEL_READS: label_reads,
     }
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)
+    # The other package must not resolve: each line has exactly one.
+    for other in PACKAGES:
+        if other != package:
+            monkeypatch.setitem(sys.modules, f"{other}.strategies", None)
     return modules
 
 

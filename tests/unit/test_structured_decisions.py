@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The vLLM ``/v1/systemone`` decision strategy, on CPU, against a minimal fake of
-vLLM 0.32's structured-decisions modules (tests/shared/decision_fixtures.py).
+vLLM's structured-decisions modules (tests/shared/decision_fixtures.py), at the 0.33+
+package unless a test names the 0.32 one.
 
 A toy template stands in for the composed Granite one: it activates ``<|decision|>``
 on the last user turn holding the marker, else just before the assistant header. The
@@ -27,7 +28,7 @@ from granite_switch.config import VLLM_ARCHITECTURES
 from tests.shared.decision_fixtures import (
     LABEL_READS,
     MARKER,
-    STRATEGIES,
+    PACKAGES,
     FakeStructuredDecisionError,
     build_strategy,
     install_fake_vllm,
@@ -170,9 +171,10 @@ def test_limits_report_the_label_pool(monkeypatch):
     assert strategy.limits().max_options == 2
 
 
-def test_limits_never_exceed_what_vllm_0_32_accepts(monkeypatch):
-    """vLLM 0.32 rejects more options than its own label set (A..Z), whatever the
-    strategy reports, so a wider label pool must not be advertised."""
+def test_limits_never_exceed_what_vllm_accepts(monkeypatch):
+    """vLLM rejects more options than its own label set (A..Z), whatever the
+    strategy reports, while the strategy keeps ``labeled`` at its default, so a
+    wider label pool must not be advertised."""
     wide = [*"ABCDEFGHIJKLMNOPQRSTUVWXYZ", "w", "x", "y", "z"]
     strategy, _, _ = _strategy(monkeypatch, _specs(labels=wide))
     assert len(strategy.label_pools["decision"]) == 30
@@ -296,32 +298,58 @@ def test_caller_may_name_the_declared_adapter(monkeypatch):
 # ── Registration ─────────────────────────────────────────────────────────────────────
 
 
-def test_register_inserts_the_strategy_for_every_architecture(monkeypatch):
-    modules = install_fake_vllm(monkeypatch, ToyTokenizer())
+def test_the_fixture_packages_are_the_ones_the_strategy_imports():
+    assert tuple(sd.DECISION_PACKAGES) == PACKAGES
+    assert sd._LABEL_READS == LABEL_READS
+
+
+@pytest.mark.parametrize("package", PACKAGES, ids=["vllm033+", "vllm032"])
+def test_register_inserts_the_strategy_for_every_architecture(monkeypatch, package):
+    modules = install_fake_vllm(monkeypatch, ToyTokenizer(), package=package)
     sd.register_structured_decisions()
-    registered = modules[STRATEGIES].READ_STRATEGIES
+    registered = modules[f"{package}.strategies"].READ_STRATEGIES
     assert set(registered) == set(VLLM_ARCHITECTURES)
     assert registered["GraniteSwitchForCausalLM"].__name__ == (
         "GraniteSwitchDecisionStrategy"
     )
 
 
-def _without_strategies(monkeypatch, version):
-    import sys
+@pytest.mark.parametrize("package", PACKAGES, ids=["vllm033+", "vllm032"])
+def test_a_read_works_from_either_package(monkeypatch, package):
+    install_fake_vllm(
+        monkeypatch, ToyTokenizer(), winners=[_letter("B")], package=package
+    )
+    strategy = build_strategy(sd, _hf_config(_specs()))
+    (read,) = run_read(
+        strategy,
+        [question("q", "choice", [("a", None), ("b", None)])],
+        kwargs={"adapter_name": "decision", "enable_thinking": False},
+    )
+    assert read.probs[1] > 0.9
 
-    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(__version__=version))
-    monkeypatch.setitem(sys.modules, STRATEGIES, None)  # import raises
+
+def _without_strategies(monkeypatch, *, label_reads: bool):
+    import sys
+    import types
+
+    for package in PACKAGES:
+        monkeypatch.setitem(sys.modules, f"{package}.strategies", None)
+    monkeypatch.setitem(
+        sys.modules,
+        LABEL_READS,
+        types.ModuleType(LABEL_READS) if label_reads else None,
+    )
 
 
 def test_register_is_a_quiet_noop_before_0_32(monkeypatch, caplog):
-    _without_strategies(monkeypatch, "0.30.1")
+    _without_strategies(monkeypatch, label_reads=False)
     with caplog.at_level(logging.WARNING):
         sd.register_structured_decisions()
     assert "NOT registered" not in caplog.text
 
 
-def test_register_warns_when_a_newer_vllm_moved_the_api(monkeypatch, caplog):
-    _without_strategies(monkeypatch, "0.33.0")
+def test_register_warns_when_a_newer_vllm_moved_the_api_again(monkeypatch, caplog):
+    _without_strategies(monkeypatch, label_reads=True)
     with caplog.at_level(logging.WARNING):
         sd.register_structured_decisions()
     assert "NOT registered" in caplog.text
