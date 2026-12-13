@@ -7,6 +7,8 @@ runs the compose CLI on a YAML manifest with two head entries:
 * ``tox``: a probe with no ``type`` key (a head's marker always goes last);
 * ``nudge``: the example plugin type, in merge mode, with ``settings``.
 
+A second compose puts a built-in (empty) adapter next to the LoRA and the probe.
+
 The plugin is visible only through its ``granite_switch.streams`` entry point
 (a dist-info on PYTHONPATH), so the compose process must discover it.
 
@@ -49,7 +51,8 @@ def _plugin_site(root):
 
 
 @pytest.fixture(scope="module")
-def composed(tmp_path_factory):
+def assets(tmp_path_factory):
+    """A tiny base with the real tokenizer, and the manifest's three entries."""
     from transformers import AutoConfig, AutoTokenizer
 
     from tests.shared.base_models import dims_from_config, write_tiny_granite_base
@@ -95,6 +98,7 @@ def composed(tmp_path_factory):
         },
         os.path.join(heads["nudge"], "mlp_head.safetensors"),
     )
+    _plugin_site(root)
     manifest = {
         "lo": {"path": str(lora), "type": "lora"},
         "tox": {"path": heads["tox"], "kind": "probe", "labels": ["yes", "no"]},
@@ -106,11 +110,16 @@ def composed(tmp_path_factory):
             "settings": {"width": WIDTH},
         },
     }
-    (root / "adapters.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
-    out = root / "model"
+    return root, base, tok, manifest
+
+
+def _compose(root, base, manifest, out, *extra_args):
+    """Run the compose CLI on ``manifest``; return its stdout."""
+    manifest_path = root / f"{out.name}.yaml"
+    manifest_path.write_text(yaml.safe_dump(manifest, sort_keys=False))
     # Extend, don't replace, the caller's PYTHONPATH: it may name the source
     # tree under test.
-    paths = [_REPO, _plugin_site(root), os.environ.get("PYTHONPATH", "")]
+    paths = [_REPO, str(root / "site"), os.environ.get("PYTHONPATH", "")]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join(p for p in paths if p)}
     proc = subprocess.run(
         [
@@ -120,9 +129,10 @@ def composed(tmp_path_factory):
             "--base-model",
             str(base),
             "--adapters",
-            str(root / "adapters.yaml"),
+            str(manifest_path),
             "--output",
             str(out),
+            *extra_args,
         ],
         capture_output=True,
         text=True,
@@ -133,7 +143,36 @@ def composed(tmp_path_factory):
         f"compose failed (exit {proc.returncode})\nSTDOUT:\n{proc.stdout[-3000:]}\n"
         f"STDERR:\n{proc.stderr[-3000:]}"
     )
-    return out, proc.stdout, tok
+    return proc.stdout
+
+
+@pytest.fixture(scope="module")
+def composed(assets):
+    root, base, tok, manifest = assets
+    out = root / "model"
+    return out, _compose(root, base, manifest, out), tok
+
+
+@pytest.fixture(scope="module")
+def composed_with_built_in(assets):
+    from tests.shared.synthetic_adapters import PROFILES
+
+    root, base, _tok, manifest = assets
+    out = root / "model_built_in"
+    lora_and_probe = {name: manifest[name] for name in ("lo", "tox")}
+    # A built-in adapter must have the external adapters' rank.
+    rank = str(PROFILES["light"].rank)
+    _compose(
+        root,
+        base,
+        lora_and_probe,
+        out,
+        "--built-in-adapters",
+        "spare",
+        "--lora-rank",
+        rank,
+    )
+    return out
 
 
 def test_compose_writes_every_head_entry(composed):
@@ -184,3 +223,19 @@ def test_template_places_each_head(composed):
     )
     assert ids(adapter_name="tox") == [*plain, tid["tox"]]
     assert ids(adapter_name="lo")[0] == tid["lo"]
+
+
+def test_built_in_adapters_take_the_slots_after_the_heads(composed_with_built_in):
+    """A built-in (empty) adapter composes next to a head, in the last slot.
+
+    The composer reads the first slots as the external ones (the manifest's)
+    and the rest as built-ins, so a head must not be sorted behind a built-in.
+    """
+    from granite_switch.config import GraniteSwitchConfig
+
+    out = composed_with_built_in
+    config = json.loads((out / "config.json").read_text())
+    assert config["adapter_names"] == ["lo", "tox", "spare"]
+    assert [entry["type"] for entry in config["streams"]] == ["lora", "probe", "lora"]
+    # The LoRA tensors hold rows for the adapter slots only: lo and spare.
+    assert GraniteSwitchConfig.from_pretrained(str(out)).num_lora_rows == 2

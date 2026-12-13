@@ -53,6 +53,9 @@ This project uses [semantic versioning](https://semver.org/).
   silently change results. The built-in probe rejects unsupported settings.
 - Compose loads plugin weights under `torch.no_grad()`. vLLM loads head
   parameters and persistent buffers strictly, before decoder-specific mappings.
+- `--built-in-adapters` composes next to head slots: the built-ins take the
+  slots after every manifest slot. Heads used to be sorted behind them, so the
+  compose failed.
 - `Conversation` handles head turns: a head reads only its own turn (under
   `PRESERVE_MIXED_HISTORY`, a prompt whose kept history holds control tokens is
   rendered from text), and a recorded head turn joins the transcript as text, so

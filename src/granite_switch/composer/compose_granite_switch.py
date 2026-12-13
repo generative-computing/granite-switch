@@ -1267,18 +1267,19 @@ def build():
         )
         for path, name, tech, source in discovered_adapters
     ]
+    # External LoRA slots first, then head slots, each in manifest order (a
+    # stable sort; False sorts before True). The composer takes any order when
+    # the config has stream entries; this keeps the slot layout of checkpoints
+    # composed before streams. Only the external slots are sorted: the
+    # built-ins must follow all of them, because the composer reads the first
+    # len(adapter_paths) slots as external and the rest as built-ins.
+    external_discovered.sort(
+        key=lambda t: head_meta.get(t[1], {}).get("kind", "lora") != "lora"
+    )
     built_in_discovered = [
         (None, name, "builtin", None) for name in (args.built_in_adapters or [])
     ]
     all_discovered = external_discovered + built_in_discovered
-
-    # LoRA slots first, then head slots, each in manifest order (a stable sort;
-    # False sorts before True). The composer takes any order when the config
-    # has stream entries; this keeps the slot layout of checkpoints composed
-    # before streams.
-    all_discovered.sort(
-        key=lambda t: head_meta.get(t[1], {}).get("kind", "lora") != "lora"
-    )
 
     has_external = len(external_discovered) > 0
     has_built_in = len(built_in_discovered) > 0
