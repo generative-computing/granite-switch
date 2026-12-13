@@ -60,11 +60,11 @@ on:
       # family is added HERE and nowhere else -- this entry plus its arm in the
       # Resolve test scope step below.
       suite:
-        description: "Which tests to run: full (all five suites), short (vllm + integration), dev (one fast GPU file), audio (the audio/ASR marker), multi (all five on 2 GPUs), release (the pre-release tier: real external models, on 2 GPUs)."
+        description: "Which tests to run: full (all five suites), short (vllm + integration), dev (one fast GPU file), audio (the audio/ASR marker), multi (all five on 2 GPUs), release (the pre-release tier: real external models, on 2 GPUs), eval (the adapter drift evals vs recorded baselines), eval-record (re-record those baselines; prints them, commits nothing)."
         required: false
         default: full
         type: choice
-        options: [full, short, dev, audio, multi, release]
+        options: [full, short, dev, audio, multi, release, eval, eval-record]
       # RESULT CACHE OPT-OUT. Default off, i.e. cache on: the expensive thing here is
       # a GPU run, and re-running one for a commit+scope that was already tested buys
       # nothing in the common case (a reviewer re-reading a PR, a second maintainer
@@ -281,6 +281,53 @@ jobs:
               SUFFIX="multi"
               LEG="$LABEL-multi"
               GPU_COUNT="2"
+              ;;
+            # The adapter drift evals: tier-1 checks comparing this commit's adapter
+            # output against recorded baselines. Selected by MARKER and restricted
+            # to tests/eval/ -- every other scope excludes them, because `eval` is
+            # not in pyproject's default `-m "not deep"` selection and the files
+            # need adapter checkpoints staged on the pod.
+            #
+            # THIS ARM AND ITS SUITE ARE INJECTED TOGETHER and are not part of this
+            # repository. tests/eval/ lives with the internal upgrade-vllm skill,
+            # which commits it to an upgrade branch for the shas it dispatches and
+            # removes it before the PR goes ready. The pod does no checkout of its
+            # own -- submit_and_poll.sh fetches THIS repo at the dispatched sha as a
+            # tarball -- so that is the only route by which the suite reaches it.
+            # If you are reading this on main, something failed to clean up.
+            #
+            # "and not deep" for the same reason as `audio`: -m on the command line
+            # REPLACES addopts' `-m "not deep"` instead of intersecting with it, so
+            # a bare `-m eval` would also pull in the deep eval cases.
+            eval)
+              PATHS='-m "eval and not deep" tests/eval/'
+              SUFFIX="eval"
+              LEG="$LABEL-eval"
+              ;;
+            # RECORDS the baselines the `eval` scope checks against, printing each
+            # into the log for a human to extract and commit TO THE SKILL. Writes
+            # nothing to the repo.
+            #
+            # Recording happens HERE, on the runner that does the checking, because
+            # a baseline recorded elsewhere was not reproducible here: one recorded
+            # on another cluster missed by a systematic ~0.004 mean JSD on both vLLM
+            # configs, identically on the floor and ceiling legs. Identical across
+            # two lines means the discrepancy is environmental, not version drift.
+            # Same-environment recording makes the baseline reproducible by
+            # construction, so later movement is attributable to the vLLM line.
+            #
+            # `-m eval_record` with NO "and not deep" -- the opposite of every arm
+            # above, on purpose. These cases are marked `deep` precisely so the
+            # default selection cannot reach them, so intersecting with "not deep"
+            # would select nothing and the leg would pass vacuously.
+            #
+            # Dispatch this with no_cache=true. The log IS the artifact here, so a
+            # cache hit skips the pod and reports success with nothing to extract --
+            # which reads as "the recording produced no baselines".
+            eval-record)
+              PATHS='-m eval_record tests/eval/'
+              SUFFIX="eval-record"
+              LEG="$LABEL-eval-record"
               ;;
             # Fail rather than defaulting to full: silently running the wrong scope
             # is worse than not running, and `type: choice` already rejects unknown
