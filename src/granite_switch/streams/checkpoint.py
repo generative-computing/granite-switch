@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Strict loading of replicated head parameters and persistent buffers on vLLM."""
+"""Strict loading of head parameters and persistent buffers, on vLLM and HF."""
 
 import torch
 from torch import nn
 
-from .routing import module_attr
+from .routing import head_param_prefixes, module_attr
 
 
 class HeadWeightLoader:
@@ -51,3 +51,31 @@ class HeadWeightLoader:
         if missing:
             raise ValueError(f"Missing head checkpoint tensors: {sorted(missing)}.")
         return self.loaded
+
+
+def check_hf_head_loading(config, loading_info: dict) -> None:
+    """Refuse an HF load that skipped a head tensor, as vLLM does.
+
+    transformers only warns about a missing or unexpected key, and with
+    ``ignore_mismatched_sizes`` it re-initializes a misshaped one. A head's
+    weights are trained apart from the base model, so a head left that way
+    would serve wrong scores. ``loading_info`` is what ``from_pretrained``
+    returns with ``output_loading_info=True``.
+    """
+    prefixes = head_param_prefixes(config)
+    if not prefixes:
+        return
+    unexpected = sorted(
+        k for k in loading_info["unexpected_keys"] if k.startswith(prefixes)
+    )
+    if unexpected:
+        raise ValueError(f"Unexpected head checkpoint tensor {unexpected[0]!r}.")
+    for name, got, want in sorted(loading_info["mismatched_keys"]):
+        if name.startswith(prefixes):
+            raise ValueError(
+                f"Head checkpoint tensor {name!r} has shape {tuple(got)}; "
+                f"expected {tuple(want)}."
+            )
+    missing = sorted(k for k in loading_info["missing_keys"] if k.startswith(prefixes))
+    if missing:
+        raise ValueError(f"Missing head checkpoint tensors: {missing}.")

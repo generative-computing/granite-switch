@@ -51,8 +51,10 @@ This project uses [semantic versioning](https://semver.org/).
 - Head plugins reject out-of-vocabulary output IDs, colliding module names,
   ambiguous manifest entries, and malformed score tensors before they can
   silently change results. The built-in probe rejects unsupported settings.
-- Compose loads plugin weights under `torch.no_grad()`. vLLM loads head
-  parameters and persistent buffers strictly, before decoder-specific mappings.
+- Compose loads plugin weights under `torch.no_grad()`. Both backends load head
+  parameters and persistent buffers strictly: a missing, unexpected or
+  misshaped head tensor is refused. HF used to only warn and leave such a head
+  newly initialized. vLLM loads them before decoder-specific mappings.
 - `--built-in-adapters` composes next to head slots: the built-ins take the
   slots after every manifest slot. Heads used to be sorted behind them, so the
   compose failed.

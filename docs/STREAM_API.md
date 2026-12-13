@@ -114,8 +114,8 @@ Usually leave `module_name` unset.
 
 Compose calls `load_weights` under `torch.no_grad()`, so ordinary `copy_` operations on parameters
 are sufficient. Validate the artifact's keys and shapes before copying. Both backend modules must
-use the same state-dict keys and shapes, including persistent buffers. vLLM loads head state
-strictly: missing, unexpected, or misshaped head tensors fail at startup.
+use the same state-dict keys and shapes, including persistent buffers. Both backends load head
+state strictly: a missing, unexpected, or misshaped head tensor fails the load.
 
 ### The module's one call
 

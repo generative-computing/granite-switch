@@ -7,7 +7,7 @@ CPU, configs and bare modules only. Covers:
 * one module per head type and backend, attached to the model;
 * the probe type: its settings check, its bank, and loading a slot's weights;
 * the probe's HF module (its vLLM module needs CUDA: ``tests/vllm/``);
-* strict loading of head tensors on vLLM.
+* strict loading of head tensors on vLLM and HF.
 """
 
 import pytest
@@ -22,7 +22,7 @@ from granite_switch.streams import (
     routing,
     stream_specs,
 )
-from granite_switch.streams.checkpoint import HeadWeightLoader
+from granite_switch.streams.checkpoint import HeadWeightLoader, check_hf_head_loading
 from granite_switch.streams.types.probe import hf_head, vllm_head
 from tests.shared.stream_plugins.buffered_head import BufferedHeadType
 from tests.shared.stream_plugins.mlp_head import MLPHeads
@@ -261,3 +261,35 @@ class TestHeadWeightLoader:
             loader.load("model.stream_test_buffered.typo", torch.ones(1))
         with pytest.raises(ValueError, match=r"has shape \(1,\); expected"):
             loader.load(weight, torch.ones(1))
+
+
+class TestHFHeadLoadingCheck:
+    """The HF side of strict loading: transformers' own report, checked."""
+
+    @staticmethod
+    def _check(missing=(), unexpected=(), mismatched=(), entries=None):
+        config = _config(entries or [{"type": "lora"}, _probe(0)])
+        check_hf_head_loading(
+            config,
+            {
+                "missing_keys": set(missing),
+                "unexpected_keys": set(unexpected),
+                "mismatched_keys": set(mismatched),
+                "error_msgs": [],
+            },
+        )
+
+    def test_passes_a_complete_load_and_keys_the_decoder_owns(self):
+        decoder = "model.layers.0.self_attn.qkv_proj.weight"
+        self._check(missing=[decoder], unexpected=[decoder])
+
+    def test_passes_a_checkpoint_without_heads(self):
+        self._check(missing=["model.probe_head.weight"], entries=[{"type": "lora"}])
+
+    def test_refuses_a_missing_unexpected_or_misshaped_tensor(self):
+        with pytest.raises(ValueError, match="Missing head.*probe_head.bias"):
+            self._check(missing=["model.probe_head.bias"])
+        with pytest.raises(ValueError, match="Unexpected head checkpoint tensor"):
+            self._check(unexpected=["model.probe_head.typo"])
+        with pytest.raises(ValueError, match=r"has shape \(1,\); expected \(2, 4\)"):
+            self._check(mismatched=[("model.probe_head.weight", (1,), (2, 4))])

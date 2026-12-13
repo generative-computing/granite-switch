@@ -10,6 +10,7 @@ CPU, tiny models composed by the real composer. Covers:
 * a head module's wider, other-dtype output fitted to its score row;
 * a head reads the base model, even after a Shadow Residual adapter's token;
 * compact LoRA rows: head slots take no row in the LoRA tensors;
+* strict head loading: a missing, unexpected or misshaped head tensor is refused;
 * the pre-streams checkpoint layout, unchanged.
 
 What needs no model is tested in ``tests/unit/``: the registry, stream
@@ -226,8 +227,8 @@ def test_bad_plugin_output_fails_with_its_name(tmp_path, monkeypatch, shape, dty
         _last_row(model, [10, CONTROL_TOKEN_ID])
 
 
-def test_head_buffers_and_plain_weight_copies_survive_checkpoint_loading(tmp_path):
-    from granite_switch.hf import load_model
+def _buffered_head_model(tmp_path):
+    """A composed model whose head has a parameter and a persistent buffer."""
     from tests.shared.stream_plugins.buffered_head import BufferedHeadType
 
     folder = tmp_path / "head"
@@ -236,9 +237,15 @@ def test_head_buffers_and_plain_weight_copies_survive_checkpoint_loading(tmp_pat
         {"weight": torch.zeros(2, HIDDEN), "bias": torch.tensor([2.0, -3.0])},
         str(folder / "head.safetensors"),
     )
-    model = _compose(
+    return _compose(
         tmp_path, [("head", folder)], [{**_probe(0), "type": BufferedHeadType.name}]
     )
+
+
+def test_head_buffers_and_plain_weight_copies_survive_checkpoint_loading(tmp_path):
+    from granite_switch.hf import load_model
+
+    model = _buffered_head_model(tmp_path)
     ids = [10, CONTROL_TOKEN_ID]
     expected = _last_row(model, ids)
     torch.testing.assert_close(expected[LABELS], torch.tensor([2.0, -3.0]))
@@ -246,6 +253,64 @@ def test_head_buffers_and_plain_weight_copies_survive_checkpoint_loading(tmp_pat
     loaded = load_model(str(tmp_path / "checkpoint")).eval()
     torch.testing.assert_close(_last_row(loaded, ids), expected)
     # vLLM's strict loading of the same tensors: tests/unit/test_stream_heads.py.
+
+
+@pytest.mark.parametrize(
+    "edit, kwargs, error",
+    [
+        pytest.param(
+            lambda state, p: state.pop(p + "weight"),
+            {},
+            "Missing head checkpoint tensors",
+            id="missing-parameter",
+        ),
+        pytest.param(
+            lambda state, p: state.pop(p + "adapter_token_ids"),
+            {},
+            "Missing head checkpoint tensors",
+            id="missing-buffer",
+        ),
+        pytest.param(
+            lambda state, p: state.update({p + "extra": torch.zeros(1)}),
+            {},
+            "Unexpected head checkpoint tensor",
+            id="unexpected",
+        ),
+        pytest.param(
+            lambda state, p: state.update({p + "weight": torch.zeros(1, 2, 3)}),
+            {"ignore_mismatched_sizes": True},
+            "has shape",
+            id="misshaped",
+        ),
+    ],
+)
+def test_hf_loads_head_tensors_strictly(tmp_path, edit, kwargs, error):
+    """HF refuses what vLLM refuses, instead of a newly initialized head."""
+    from safetensors.torch import load_file
+
+    from granite_switch.hf import GraniteSwitchForCausalLM
+    from tests.shared.stream_plugins.buffered_head import BufferedHeadType
+
+    checkpoint = tmp_path / "checkpoint"
+    _buffered_head_model(tmp_path).save_pretrained(checkpoint)
+    weights = checkpoint / "model.safetensors"
+    state = load_file(str(weights))
+    edit(state, f"model.{stream_routing.module_attr(BufferedHeadType.name)}.")
+    save_file(state, str(weights), metadata={"format": "pt"})
+    with pytest.raises(ValueError, match=error):
+        GraniteSwitchForCausalLM.from_pretrained(str(checkpoint), **kwargs)
+
+
+def test_hf_load_still_returns_loading_info_when_asked(tmp_path):
+    from granite_switch.hf import GraniteSwitchForCausalLM
+
+    checkpoint = tmp_path / "checkpoint"
+    _buffered_head_model(tmp_path).save_pretrained(checkpoint)
+    model, info = GraniteSwitchForCausalLM.from_pretrained(
+        str(checkpoint), output_loading_info=True
+    )
+    assert isinstance(model, GraniteSwitchForCausalLM)
+    assert not info["missing_keys"] and not info["unexpected_keys"]
 
 
 def test_plugin_checks_its_settings(tmp_path):

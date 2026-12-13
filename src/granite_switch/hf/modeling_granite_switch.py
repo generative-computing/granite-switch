@@ -29,6 +29,7 @@ from transformers.utils import logging
 
 from granite_switch.config import GraniteSwitchConfig
 from granite_switch.streams import routing as stream_routing
+from granite_switch.streams.checkpoint import check_hf_head_loading
 from granite_switch.streams.outputs import apply_head_scores, fit_head_scores
 
 from .core.lora import (
@@ -833,6 +834,18 @@ class GraniteSwitchForCausalLM(GraniteSwitchPreTrainedModel, GenerationMixin):
 
         # Initialize weights and apply final processing
         self.post_init()
+
+    @classmethod
+    def from_pretrained(cls, *args, output_loading_info=False, **kwargs):
+        """Load as transformers does, but refuse a head tensor it would skip.
+
+        transformers only warns about a missing or unexpected key and leaves
+        the parameter newly initialized. A missing, unexpected or misshaped
+        head tensor is refused instead, as on vLLM.
+        """
+        model, info = super().from_pretrained(*args, output_loading_info=True, **kwargs)
+        check_hf_head_loading(model.config, info)
+        return (model, info) if output_loading_info else model
 
     def get_input_embeddings(self):
         return self.model.embed_tokens
