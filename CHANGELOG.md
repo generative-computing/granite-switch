@@ -58,11 +58,11 @@ This project uses [semantic versioning](https://semver.org/).
 - `--built-in-adapters` composes next to head slots: the built-ins take the
   slots after every manifest slot. Heads used to be sorted behind them, so the
   compose failed.
-- `Conversation` handles head turns: a head reads only its own turn (under
-  `PRESERVE_MIXED_HISTORY`, a prompt whose kept history holds control tokens is
-  rendered from text), and a recorded head turn joins the transcript as text, so
-  its marker no longer stays inside later prompts. `completion_payload` asks for
-  one token for a head turn.
+- `Conversation` handles head turns: a recorded head turn joins the transcript
+  as text, so its marker no longer stays inside later prompts, and
+  `completion_payload` asks for one token for a head turn. Its prompt is built
+  like any other turn's, so under `PRESERVE_MIXED_HISTORY` a head reads the
+  history as it was served, earlier adapters included.
 - The default ASR model is pinned to its English-only Hub revision (`947f59a`).
   It loaded unpinned, so the Hub repo's 2026-10-21 multilingual release silently
   changed every transcript (now capitalized and punctuated) and broke the GPU

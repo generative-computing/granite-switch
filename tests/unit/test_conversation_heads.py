@@ -2,19 +2,12 @@
 """Head turns: a head asks about the conversation; it is not a turn in it.
 
 A head slot reads the hidden state at its marker, the prompt's last token,
-and emits one token. Two things go wrong if ``Conversation`` treats it as an
-ordinary turn:
-
-* ``PRESERVE_MIXED_HISTORY`` keeps the ids sent so far. A control token kept
-  there runs its adapter over the history, and a LoRA or aLoRA writes the K/V of
-  those tokens, so a head "on base" would read a state that adapter changed.
-* Recording a head turn would keep its marker inside every later prompt, where
-  it routes the tokens after it through the head's slot (HF raises on such a
-  prompt; vLLM does not check).
-
-So a head turn is rendered from text whenever the kept ids hold a control
-token, and its verdict joins the transcript as text, never as kept ids. These
-run on CPU against the real chat template (``tests/shared/conversation_stubs``).
+and emits one token. Its prompt is built like any other turn's, so under
+``PRESERVE_MIXED_HISTORY`` it appends to the kept ids. Recording it differs:
+kept as ids, its marker would stay inside every later prompt, where it routes
+the tokens after it through the head's slot. So its verdict joins the
+transcript as text, never as kept ids. These run on CPU against the real chat
+template (``tests/shared/conversation_stubs``).
 """
 
 import pytest
@@ -65,8 +58,9 @@ def _after_an_alora_turn(tok, config, policy):
     return conv
 
 
-class TestHeadReadsOnlyThisTurn:
-    def test_kept_control_tokens_are_not_in_the_head_prompt(self, tok, config):
+class TestHeadPrompt:
+    def test_a_head_turn_appends_to_the_kept_ids(self, tok, config):
+        """The history as served: the kept aLoRA token stays, the cache is reused."""
         conv = _after_an_alora_turn(tok, config, PRESERVE)
         kept = conv.sent_token_ids
         assert _token(tok, AL) in kept  # the history holds the aLoRA's token
@@ -74,34 +68,10 @@ class TestHeadReadsOnlyThisTurn:
         conv.user("Is the answer rude?")
         ids = list(conv.build_prompt(adapter=TOX))
 
+        assert ids[: len(kept)] == kept
         assert ids[-1] == _token(tok, TOX)
-        assert _controls(ids, config) == [_token(tok, TOX)]
-        assert ids == _scratch(conv, TOX)
-        # Not a re-prefill: the kept history is not touched.
+        assert _controls(ids, config) == [_token(tok, AL), _token(tok, TOX)]
         assert conv.reprefills == 0
-        assert conv.sent_token_ids == kept
-
-    def test_an_adapter_turn_still_appends_to_the_kept_ids(self, tok, config):
-        """The twin: only a head turn leaves the kept ids aside."""
-        conv = _after_an_alora_turn(tok, config, PRESERVE)
-        kept = conv.sent_token_ids
-        conv.user("And now? <certainty>")
-        ids = list(conv.build_prompt(adapter=AL))
-        assert ids[: len(kept)] == kept
-
-    def test_clean_history_is_reused(self, tok, config):
-        """Kept ids with no control token change nothing the head reads."""
-        conv = Conversation(tok, policy=PRESERVE, config=config)
-        conv.user("Hello.")
-        conv.build_prompt()
-        conv.record_answer("Hi, how can I help?")
-        kept = conv.sent_token_ids
-        assert not _controls(kept, config)
-
-        conv.user("Is that reply rude?")
-        ids = list(conv.build_prompt(adapter=TOX))
-        assert ids[: len(kept)] == kept
-        assert ids[-1] == _token(tok, TOX)
 
     def test_re_prefill_head_turn_has_only_its_marker(self, tok, config):
         conv = _after_an_alora_turn(tok, config, RE_PREFILL)

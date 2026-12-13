@@ -250,16 +250,18 @@ tensors hold rows for adapter slots only, and slots may come in any order.
 At its marker no adapter runs: the marker is a control token too, and MultiSwitch's latest control
 token wins. On a Shadow Residual checkpoint an earlier adapter's tokens leave the base model's state
 as it was, since that adapter writes no K/V. A LoRA or aLoRA earlier in the same prompt changes the
-K/V the head attends to, so a head should get a prompt with no other control token: the chat
-template renders one, and `Conversation` does too (below).
+K/V the head attends to, and still runs over the tokens up to the marker. The chat template renders
+a head prompt with no other control token; `Conversation` can keep earlier ones (below).
 
 ## Multi-turn conversations
 
 `Conversation` treats a head turn as a question about the conversation, not a turn in it:
 
-- **The head reads only this turn.** Under `PRESERVE_MIXED_HISTORY`, when the kept history holds
-  control tokens, a head turn's prompt is rendered from text, so no earlier adapter's tokens change
-  what the head reads. The kept history is not touched.
+- **The head reads the history as it was served.** A head turn's prompt is built like any other
+  turn's. Under `PRESERVE_MIXED_HISTORY` it appends to the kept ids, so the prefix cache is reused,
+  and earlier adapters' control tokens stay where they were sent: on a LoRA or aLoRA checkpoint the
+  head reads a state they shaped. `RE_PREFILL` renders the history as base text, for a head that
+  must read the plain base model.
 - **Its verdict joins the transcript as text.** Recording a head turn's answer adds it as an
   assistant message, and never keeps the marker in the ids sent later.
 - **One token.** `completion_payload` asks for one token for a head turn, unless the caller says

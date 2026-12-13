@@ -52,12 +52,14 @@ question *about* the conversation with one token, read at its marker, the
 prompt's last token. It is not a turn *in* the conversation, so it is handled
 apart:
 
-* The head reads only this turn. Under ``PRESERVE_MIXED_HISTORY``, when the kept
-  ids hold any control token, the head's prompt is rendered from text, as
-  ``RE_PREFILL`` renders it: an earlier adapter's token would otherwise run that
-  adapter over the history, and a LoRA or aLoRA writes the history's K/V, so the
-  head would read a state that adapter changed. The kept ids are not touched.
-  With no control token kept, the turn appends as usual.
+* The head reads the history as it was served. A head turn is built like any
+  other turn, so under ``PRESERVE_MIXED_HISTORY`` it appends to the kept ids
+  and reuses the prefix cache, and earlier control tokens stay where they were
+  sent. On a LoRA or aLoRA checkpoint those adapters wrote the history's K/V,
+  and the latest one still runs over the text up to the marker, so the head
+  reads a state they shaped. On a Shadow Residual checkpoint the base model's
+  state is unchanged. ``RE_PREFILL`` renders the history as base text, for a
+  head that must read the plain base model.
 * Its verdict joins the transcript as text only. Recording it adds an assistant
   message; the kept ids stay where they were, and the next turn's delta carries
   the head turn's text. A marker is never kept inside a later prompt, where it
@@ -232,7 +234,7 @@ class Conversation:
         self._control_text_cache: list[str] | None = None
 
         # Head slots (see the module docstring): every slot whose kind is not an
-        # adapter. A head turn reads only itself and is recorded as text only.
+        # adapter. A head turn is recorded as text only.
         names = list(getattr(config, "adapter_names", None) or [])
         kinds = list(getattr(config, "adapter_kinds", None) or [])
         self._head_names = {n for n, k in zip(names, kinds) if k != "lora"}
@@ -331,9 +333,7 @@ class Conversation:
             **template_kwargs: forwarded to ``apply_chat_template`` (e.g.
                 ``documents=[...]`` for RAG adapters).
         """
-        if self.is_head(adapter):
-            ids = self._build_head_prompt(adapter, **template_kwargs)
-        elif self.policy is KVHistoryPolicy.RE_PREFILL:
+        if self.policy is KVHistoryPolicy.RE_PREFILL:
             ids = self._build_reprefill(adapter, **template_kwargs)
         elif not self._sent_ids:
             ids = self._render_full(adapter, **template_kwargs)
@@ -396,35 +396,6 @@ class Conversation:
     def is_head(self, adapter):
         """True when ``adapter`` names a head slot (a probe or another head type)."""
         return adapter is not None and adapter in self._head_names
-
-    def _build_head_prompt(self, adapter, **template_kwargs):
-        """A head turn's prompt: what the head reads comes from this turn alone.
-
-        Under ``RE_PREFILL`` history is rendered from text already, so the turn
-        is built as any other. Under ``PRESERVE_MIXED_HISTORY`` the kept ids are
-        reused only when they hold no control token; otherwise the transcript is
-        rendered from text, leaving the kept ids as they are (no re-prefill: the
-        conversation's own history keeps its attribution).
-        """
-        if self.policy is KVHistoryPolicy.RE_PREFILL:
-            return self._build_reprefill(adapter, **template_kwargs)
-        if self._sent_ids and not self._control_count(self._sent_ids):
-            prev = self._render(
-                self._messages[: self._sent_messages],
-                gen=False,
-                **self._sent_template_kwargs,
-            )
-            full = self._render(
-                self._messages, gen=True, adapter=adapter, **template_kwargs
-            )
-            if self._appendable(full, prev):
-                return self._sent_ids + self._encode(
-                    self._delta(adapter, **template_kwargs)
-                )
-        # Nothing kept yet, a kept control token (its adapter would run over the
-        # history), or a template that rewrites earlier text: render from text.
-        # Nothing kept changes.
-        return self._render_full(adapter, **template_kwargs)
 
     def _build_reprefill(self, adapter, **template_kwargs):
         """RE_PREFILL: reuse base-demoted ids for history, text-render the tail.
