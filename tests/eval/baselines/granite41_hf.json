@@ -4248,7 +4248,7 @@
    }
   ]
  ],
- "checkpoint_fingerprint": "89d9b2f9da91e834",
+ "checkpoint_fingerprint": "c27cdc4770a5f2bd",
  "config": "granite41_hf",
  "continuations": [
   [
@@ -4367,7 +4367,12 @@
  "recorded_on": {
   "torch": "2.13.0",
   "transformers": "5.17.0",
-  "vllm": "0.30.0"
+  "vllm": "0.32.0"
+ },
+ "source_revisions": {
+  "ibm-granite/granite-4.1-3b": "c0650403e44e78ec0262dab1c90914c65b196c4e",
+  "ibm-granite/granitelib-core-r1.0": "b881a4371db7284beac66a658b0cadcd32b12977",
+  "ibm-granite/granitelib-guardian-r1.0": "5802b88ef1f9a71e7a33c9025a36b81f2671e58d"
  },
  "thresholds": {
   "max_jsd": 0.05,
