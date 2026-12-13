@@ -41,7 +41,7 @@ import torch
 
 import granite_switch.hf  # noqa: F401 — registers AutoModel/AutoConfig
 from granite_switch.composer.compose_utils import GraniteSwitchComposer
-from granite_switch.streams.types.probe import PROBE_HEAD_FILE
+from granite_switch.slots.types.probe import PROBE_HEAD_FILE
 from tests.shared import model_sources
 
 BASE_NAME = "granite-4.0-micro"

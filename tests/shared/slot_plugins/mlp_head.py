@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """``mlp_head``: a two-layer MLP over the read state, one per slot.
 
-An example head type, written only against the stream API
-(:mod:`granite_switch.streams`) and living outside the package: adding it
+An example head type, written only against the slot API
+(:mod:`granite_switch.slots`) and living outside the package: adding it
 changes no Granite Switch file. A slot of this type ships::
 
     settings: {"width": 32}            # the MLP's hidden width
@@ -16,7 +16,7 @@ branches, so the one module serves HF and vLLM (the default ``vllm_module``).
 import torch
 from torch import nn
 
-from granite_switch.streams import HeadType, register_head_type
+from granite_switch.slots import HeadType, register_head_type
 
 MLP_HEAD_FILE = "mlp_head.safetensors"
 

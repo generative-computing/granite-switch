@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Head streams declared in a compose manifest, composed through the CLI.
+"""Head slots declared in a compose manifest, composed through the CLI.
 
-The other head tests compose through the Python API (``streams=``). This one
+The other head tests compose through the Python API (``slots=``). This one
 runs the compose CLI on a YAML manifest with two head entries:
 
 * ``tox``: a probe with no ``type`` key (a head's marker always goes last);
@@ -9,7 +9,7 @@ runs the compose CLI on a YAML manifest with two head entries:
 
 A second compose puts a built-in (empty) adapter next to the LoRA and the probe.
 
-The plugin is visible only through its ``granite_switch.streams`` entry point
+The plugin is visible only through its ``granite_switch.slots`` entry point
 (a dist-info on PYTHONPATH), so the compose process must discover it.
 
 A tiny random base carries the real granite-4.1-3b tokenizer, which the chat
@@ -44,8 +44,8 @@ def _plugin_site(root):
         "Metadata-Version: 2.1\nName: gs-manifest-test-plugins\nVersion: 0.0.0\n"
     )
     (info / "entry_points.txt").write_text(
-        "[granite_switch.streams]\n"
-        "mlp_head = tests.shared.stream_plugins.mlp_head:MLPHeadType\n"
+        "[granite_switch.slots]\n"
+        "mlp_head = tests.shared.slot_plugins.mlp_head:MLPHeadType\n"
     )
     return str(root / "site")
 
@@ -180,7 +180,7 @@ def test_compose_writes_every_head_entry(composed):
     config = json.loads((out / "config.json").read_text())
     assert config["adapter_names"] == ["lo", "tox", "nudge"]
     labels = [tok.encode(w, add_special_tokens=False)[0] for w in ("yes", "no")]
-    assert config["streams"] == [
+    assert config["slots"] == [
         {"type": "lora"},
         {
             "type": "probe",
@@ -196,7 +196,7 @@ def test_compose_writes_every_head_entry(composed):
             "settings": {"width": WIDTH},
         },
     ]
-    assert "Head streams:" in stdout
+    assert "Head slots:" in stdout
     assert "tox (probe) → select" in stdout
     assert "nudge (mlp_head) → merge" in stdout
 
@@ -236,6 +236,6 @@ def test_built_in_adapters_take_the_slots_after_the_heads(composed_with_built_in
     out = composed_with_built_in
     config = json.loads((out / "config.json").read_text())
     assert config["adapter_names"] == ["lo", "tox", "spare"]
-    assert [entry["type"] for entry in config["streams"]] == ["lora", "probe", "lora"]
+    assert [entry["type"] for entry in config["slots"]] == ["lora", "probe", "lora"]
     # The LoRA tensors hold rows for the adapter slots only: lo and spare.
     assert GraniteSwitchConfig.from_pretrained(str(out)).num_lora_rows == 2

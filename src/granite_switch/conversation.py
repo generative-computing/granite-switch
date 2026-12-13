@@ -47,7 +47,7 @@ LoRA turn always full-renders. This happens on its own; nothing detects "LoRA".
 Under ``PRESERVE_MIXED_HISTORY`` that full render is a re-prefill -- it drops the
 preserved control tokens for that turn.
 
-Head turns. A head stream (a probe, or any registered head type) answers a
+Head turns. A head slot (a probe, or any registered head type) answers a
 question *about* the conversation with one token, read at its marker, the
 prompt's last token. It is not a turn *in* the conversation, so it is handled
 apart:

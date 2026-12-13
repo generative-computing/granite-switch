@@ -60,8 +60,8 @@ def test_probe_head_built_only_when_slot_present():
     m_clf = GraniteSwitchForCausalLM(_probe_config(["lora", "probe"]))
     assert not hasattr(m_lora.model, "probe_head")
     assert m_clf.model.probe_head is not None
-    # The bank holds the slot's head row: a pre-streams config (no
-    # ``streams``) keeps the old layout, one row per slot.
+    # The bank holds the slot's head row: a legacy config (no
+    # ``slots``) keeps the old layout, one row per slot.
     assert m_clf.model.probe_head.num_rows == 2
     assert m_clf.model.probe_head.num_labels == 2
 

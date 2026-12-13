@@ -4,7 +4,7 @@ Inner file — run by test_model_forward.py in subprocess.
 
 Tests the full model wiring: switch -> adapter_indices -> decoder layers.
 All tests run on one CUDA GPU with synthetic weights (no Hub checkpoint needed).
-Stream API tests compose real checkpoint layouts before loading them into vLLM.
+Slot API tests compose real checkpoint layouts before loading them into vLLM.
 
 Requires CUDA GPU and vLLM installed. All tests are skipped otherwise.
 """
@@ -63,14 +63,14 @@ SEED = 42
 def _tiny_vllm_config(
     adapter_kinds=None,
     probe_label_token_ids=None,
-    streams=None,
+    slots=None,
     **extra,
 ):
     """Minimal GraniteSwitchConfig for single-GPU vLLM tests.
 
-    Two slots by default; ``streams`` (one entry per slot) sets the slot count.
+    Two slots by default; ``slots`` (one entry per slot) sets the slot count.
     """
-    n = len(streams) if streams is not None else 2
+    n = len(slots) if slots is not None else 2
     return GraniteSwitchConfig(
         vocab_size=300,
         hidden_size=64,
@@ -88,7 +88,7 @@ def _tiny_vllm_config(
         adapter_ranks=[16] * n,
         adapter_kinds=adapter_kinds,
         probe_label_token_ids=probe_label_token_ids,
-        streams=streams,
+        slots=slots,
         **extra,
         switch_head_dim=32,
         max_position_embeddings=512,
@@ -519,7 +519,7 @@ class TestProbeSlotRouting(_VLLMModelTestBase):
 
 
 # ════════════════════════════════════════════════════════════════════
-# 4b. Stream API: head types on the generic hooks (granite_switch.streams)
+# 4b. Slot API: head types on the generic hooks (granite_switch.slots)
 # ════════════════════════════════════════════════════════════════════
 
 _HEAD_LABELS = [100, 101]
@@ -538,22 +538,22 @@ def _non_labels(vocab_size):
     return [i for i in range(vocab_size) if i not in _HEAD_LABELS]
 
 
-class _StreamModelTestBase(_VLLMModelTestBase):
-    def _compose_config(self, streams, dual_stream=False):
-        from tests.shared.stream_models import compose_stream_model
+class _SlotModelTestBase(_VLLMModelTestBase):
+    def _compose_config(self, slots, dual_stream=False):
+        from tests.shared.slot_models import compose_slot_model
 
-        self._composed_model = compose_stream_model(
-            self._test_dir, streams, dual_stream=dual_stream
+        self._composed_model = compose_slot_model(
+            self._test_dir, slots, dual_stream=dual_stream
         )
         return self._composed_model.config
 
 
-class TestStreamCompactRows(_StreamModelTestBase):
+class TestSlotCompactRows(_SlotModelTestBase):
     """[probe, lora, probe]: one LoRA row, a two-row probe bank, any slot order."""
 
     def _make_config(self):
         return self._compose_config(
-            streams=[_probe_entry(0), {"type": "lora"}, _probe_entry(1)]
+            slots=[_probe_entry(0), {"type": "lora"}, _probe_entry(1)]
         )
 
     def test_rows_and_routing(self):
@@ -580,11 +580,11 @@ class TestStreamCompactRows(_StreamModelTestBase):
         assert not torch.allclose(plain[2:], adapted[2:])
 
 
-class TestStreamHeadsOnly(_StreamModelTestBase):
+class TestSlotHeadsOnly(_SlotModelTestBase):
     """Every slot a head: no LoRA layers and no kernel metadata at all."""
 
     def _make_config(self):
-        return self._compose_config(streams=[_probe_entry(0), _probe_entry(1)])
+        return self._compose_config(slots=[_probe_entry(0), _probe_entry(1)])
 
     def test_heads_only_serves_the_verdict(self):
         self.model.eval()
@@ -597,14 +597,14 @@ class TestStreamHeadsOnly(_StreamModelTestBase):
         assert int(logits[-1].argmax()) == _HEAD_LABELS[0]
 
 
-class TestStreamPluginMerge(_StreamModelTestBase):
+class TestSlotPluginMerge(_SlotModelTestBase):
     """The example plugin type, with ``merge``: the LM row plus its scores."""
 
     def _make_config(self):
-        import tests.shared.stream_plugins.mlp_head  # noqa: F401 (registers it)
+        import tests.shared.slot_plugins.mlp_head  # noqa: F401 (registers it)
 
         return self._compose_config(
-            streams=[
+            slots=[
                 {"type": "lora"},
                 {
                     "type": "mlp_head",
@@ -621,7 +621,7 @@ class TestStreamPluginMerge(_StreamModelTestBase):
 
     def test_merge_adds_the_head_scores(self):
         self.model.eval()
-        module = self.model.model.stream_mlp_head
+        module = self.model.model.head_mlp_head
         with torch.no_grad():
             module.w1.normal_(0, 0.3)
             module.w2.normal_(0, 1.0)
@@ -640,7 +640,7 @@ class TestStreamPluginMerge(_StreamModelTestBase):
         assert not torch.allclose(merged[_HEAD_LABELS], plain[_HEAD_LABELS])
 
 
-class TestStreamHeadOutputFit(_StreamModelTestBase):
+class TestSlotHeadOutputFit(_SlotModelTestBase):
     """A head module may return extra columns, in another float dtype.
 
     Here the module returns fp32 (the model runs bf16) and two columns more
@@ -649,7 +649,7 @@ class TestStreamHeadOutputFit(_StreamModelTestBase):
     """
 
     def _make_config(self):
-        return self._compose_config(streams=[{"type": "lora"}, _probe_entry(0)])
+        return self._compose_config(slots=[{"type": "lora"}, _probe_entry(0)])
 
     def test_wide_fp32_scores_fit_the_row(self, monkeypatch):
         self.model.eval()
@@ -666,18 +666,18 @@ class TestStreamHeadOutputFit(_StreamModelTestBase):
         assert torch.isneginf(last[_non_labels(self.config.vocab_size)]).all()
 
 
-class TestStreamPersistentBuffers(_StreamModelTestBase):
+class TestSlotPersistentBuffers(_SlotModelTestBase):
     dual_stream = False
 
     def _make_config(self):
-        from tests.shared.stream_plugins.buffered_head import BufferedHeadType
+        from tests.shared.slot_plugins.buffered_head import BufferedHeadType
 
         config = self._compose_config(
             [{"type": "lora"}, {**_probe_entry(0), "type": BufferedHeadType.name}],
             dual_stream=self.dual_stream,
         )
         with torch.no_grad():
-            self._composed_model.model.stream_test_buffered.adapter_token_ids[0] = (
+            self._composed_model.model.head_test_buffered.adapter_token_ids[0] = (
                 torch.tensor([3.0, -2.0])
             )
         return config
@@ -685,12 +685,12 @@ class TestStreamPersistentBuffers(_StreamModelTestBase):
     def test_persistent_buffer_survives_decoder_loading(self):
         # This name resembles a base buffer the SR loader normally skips.
         torch.testing.assert_close(
-            self.model.model.stream_test_buffered.adapter_token_ids.float().cpu(),
+            self.model.model.head_test_buffered.adapter_token_ids.float().cpu(),
             torch.tensor([[3.0, -2.0]]),
         )
 
 
-class TestStreamPersistentBuffersSR(TestStreamPersistentBuffers):
+class TestSlotPersistentBuffersSR(TestSlotPersistentBuffers):
     dual_stream = True
 
 

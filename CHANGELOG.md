@@ -21,26 +21,26 @@ This project uses [semantic versioning](https://semver.org/).
 - `DEFAULT_ASR_MODEL_ID` moved from `granite_switch.vllm.audio` to
   `granite_switch.config`. `ASRTranscriber` and `get_transcriber` now require
   `model_id`.
-- Probe internals moved with the stream API: `granite_switch.probe_routing` is
-  `granite_switch.streams.split` (`build_head_slot_lut`, `split_head_indices`);
-  `SwitchedProbeHead` lives in `granite_switch.streams.types.probe.hf_head` and
+- Probe internals moved with the slot API: `granite_switch.probe_routing` is
+  `granite_switch.slots.split` (`build_head_slot_lut`, `split_head_indices`);
+  `SwitchedProbeHead` lives in `granite_switch.slots.types.probe.hf_head` and
   `.vllm_head`; the HF model's debug attribute `_last_probe_indices` is
   `_last_head_indices`. The derived config fields `probe_num_labels_per_slot`,
   `max_probe_labels` and `probe_control_token_ids` are gone; use
-  `granite_switch.streams.routing` (`head_control_token_ids`, `max_head_outputs`).
+  `granite_switch.slots.routing` (`head_control_token_ids`, `max_head_outputs`).
 
 ### Added
 
-- The stream API (`granite_switch.streams`, docs/STREAM_API.md). `config.json`
-  holds one stream entry per slot (`streams`): an adapter, or a head stream such
-  as the activation probe. A new head type plugs in with a `HeadType`, its
-  weights and a config entry, registered through the `granite_switch.streams`
+- The slot API (`granite_switch.slots`, docs/SLOT_API.md). `config.json`
+  holds one entry per slot (`slots`): an adapter, or a head such as the
+  activation probe. A new head type plugs in with a `HeadType`, its
+  weights and a config entry, registered through the `granite_switch.slots`
   entry-point group, with no change to Granite Switch. Heads write their scores
   into their marker's logits row (`select` or `merge`), read the base model,
   and take no LoRA rows.
-  A stream entry with a type, mode or field this version doesn't know is refused.
-  Checkpoints without `streams` load as before.
-- Compose manifest keys for head streams: `kind`, `labels`, `layer`, `output`,
+  A slot entry with a type, mode or field this version doesn't know is refused.
+  Checkpoints without `slots` load as before.
+- Compose manifest keys for head slots: `kind`, `labels`, `layer`, `output`,
   `settings`.
 - `--bundle-asr` composes the ASR model's weights into the checkpoint (`asr/`)
   for airgapped serving with no Hub access; `asr_bundled_path` in the config.
@@ -85,7 +85,7 @@ This project uses [semantic versioning](https://semver.org/).
   a marker that is not last loses the head's verdict without an error. The
   composed template and `Conversation` put it last. This affects every head
   type, not ordinary adapter-only requests; see
-  [where a marker goes](docs/STREAM_API.md#where-a-marker-goes).
+  [where a marker goes](docs/SLOT_API.md#where-a-marker-goes).
 
 ## [0.1.0] — MVP
 

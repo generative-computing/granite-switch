@@ -1,31 +1,31 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The stream API on composed models: a head stream type plugs in with a
+"""The slot API on composed models: a head slot type plugs in with a
 config entry, a module and a weights file, and nothing else
-(``granite_switch.streams``).
+(``granite_switch.slots``).
 
 CPU, tiny models composed by the real composer. Covers:
 
-* an example plugin type (``tests/shared/stream_plugins/mlp_head.py``) run end
+* an example plugin type (``tests/shared/slot_plugins/mlp_head.py``) run end
   to end, with ``merge``;
 * a head module's wider, other-dtype output fitted to its score row;
 * a head reads the base model, even after a Shadow Residual adapter's token;
 * compact LoRA rows: head slots take no row in the LoRA tensors;
 * strict head loading: a missing, unexpected or misshaped head tensor is refused;
-* the pre-streams checkpoint layout, unchanged.
+* the legacy checkpoint layout, unchanged.
 
-What needs no model is tested in ``tests/unit/``: the registry, stream
-entries and output modes (``test_stream_entries.py``); the routing tables,
-head modules and strict head loading (``test_stream_heads.py``).
+What needs no model is tested in ``tests/unit/``: the registry, slot
+entries and output modes (``test_slot_entries.py``); the routing tables,
+head modules and strict head loading (``test_slot_heads.py``).
 """
 
 import pytest
 import torch
 from safetensors.torch import save_file
 
-from granite_switch.streams import HeadType
-from granite_switch.streams import routing as stream_routing
-from granite_switch.streams.registry import _REGISTRY
-from granite_switch.streams.types.probe import PROBE_HEAD_FILE
+from granite_switch.slots import HeadType
+from granite_switch.slots import routing as slot_routing
+from granite_switch.slots.registry import _REGISTRY
+from granite_switch.slots.types.probe import PROBE_HEAD_FILE
 from tests.composer.test_sr_compose_e2e import (
     CONTROL_TOKEN_ID,
     HIDDEN,
@@ -34,8 +34,8 @@ from tests.composer.test_sr_compose_e2e import (
     _create_sr_adapter,
     _create_standard_lora_adapter,
 )
-from tests.shared.stream_plugins.mlp_head import MLP_HEAD_FILE, MLPHeads
-from tests.unit.test_stream_entries import LABELS, _probe
+from tests.shared.slot_plugins.mlp_head import MLP_HEAD_FILE, MLPHeads
+from tests.unit.test_slot_entries import LABELS, _probe
 
 
 def _last_row(model, ids):
@@ -52,8 +52,8 @@ WIDTH = 8
 IDENTITY_LABELS = list(range(100, 100 + HIDDEN))
 
 
-def _compose(tmp_path, slots, streams, **kwargs):
-    """Compose ``slots``, ``[(name, folder), ...]`` in slot order, on a tiny base.
+def _compose(tmp_path, folders, slots, **kwargs):
+    """Compose ``folders``, ``[(name, folder), ...]`` in slot order, on a tiny base.
 
     Slot ``i`` gets control token ``CONTROL_TOKEN_ID + i``; every control token
     embeds as token 1.
@@ -64,14 +64,14 @@ def _compose(tmp_path, slots, streams, **kwargs):
     if not base.exists():
         base.mkdir()
         _create_base_model(base)
-    n = len(slots)
+    n = len(folders)
     return GraniteSwitchComposer.from_base_and_adapters(
         base_model_name_or_path=str(base),
-        adapter_paths=[str(folder) for _, folder in slots],
+        adapter_paths=[str(folder) for _, folder in folders],
         adapter_token_ids=[CONTROL_TOKEN_ID + i for i in range(n)],
         adapter_substitute_token_ids=[1] * n,
-        adapter_names=[name for name, _ in slots],
-        streams=streams,
+        adapter_names=[name for name, _ in folders],
+        slots=slots,
         switch_head_dim=16,
         **kwargs,
     ).eval()
@@ -141,7 +141,7 @@ def _compose_with_plugin(tmp_path, mode, weight=1.0):
 
 def test_plugin_type_composes_and_merges(tmp_path):
     model, w1, w2 = _compose_with_plugin(tmp_path, "merge", weight=0.5)
-    module = model.model.stream_mlp_head
+    module = model.model.head_mlp_head
     assert isinstance(module, MLPHeads)
     torch.testing.assert_close(module.w1[0], w1)
     torch.testing.assert_close(module.w2[0], w2)
@@ -229,7 +229,7 @@ def test_bad_plugin_output_fails_with_its_name(tmp_path, monkeypatch, shape, dty
 
 def _buffered_head_model(tmp_path):
     """A composed model whose head has a parameter and a persistent buffer."""
-    from tests.shared.stream_plugins.buffered_head import BufferedHeadType
+    from tests.shared.slot_plugins.buffered_head import BufferedHeadType
 
     folder = tmp_path / "head"
     folder.mkdir()
@@ -252,7 +252,7 @@ def test_head_buffers_and_plain_weight_copies_survive_checkpoint_loading(tmp_pat
     model.save_pretrained(tmp_path / "checkpoint")
     loaded = load_model(str(tmp_path / "checkpoint")).eval()
     torch.testing.assert_close(_last_row(loaded, ids), expected)
-    # vLLM's strict loading of the same tensors: tests/unit/test_stream_heads.py.
+    # vLLM's strict loading of the same tensors: tests/unit/test_slot_heads.py.
 
 
 @pytest.mark.parametrize(
@@ -289,13 +289,13 @@ def test_hf_loads_head_tensors_strictly(tmp_path, edit, kwargs, error):
     from safetensors.torch import load_file
 
     from granite_switch.hf import GraniteSwitchForCausalLM
-    from tests.shared.stream_plugins.buffered_head import BufferedHeadType
+    from tests.shared.slot_plugins.buffered_head import BufferedHeadType
 
     checkpoint = tmp_path / "checkpoint"
     _buffered_head_model(tmp_path).save_pretrained(checkpoint)
     weights = checkpoint / "model.safetensors"
     state = load_file(str(weights))
-    edit(state, f"model.{stream_routing.module_attr(BufferedHeadType.name)}.")
+    edit(state, f"model.{slot_routing.module_attr(BufferedHeadType.name)}.")
     save_file(state, str(weights), metadata={"format": "pt"})
     with pytest.raises(ValueError, match=error):
         GraniteSwitchForCausalLM.from_pretrained(str(checkpoint), **kwargs)
@@ -410,8 +410,8 @@ def test_head_slots_take_no_lora_rows_and_order_is_free(tmp_path):
     )
     config = model.config
     assert config.num_lora_rows == 1
-    assert stream_routing.lora_row_lut(config).tolist() == [0, 0, 1, 0]
-    assert stream_routing.row_lut(config, "probe").tolist() == [0, 1, 0, 2]
+    assert slot_routing.lora_row_lut(config).tolist() == [0, 0, 1, 0]
+    assert slot_routing.row_lut(config, "probe").tolist() == [0, 1, 0, 2]
     assert model.model.probe_head.weight.shape[0] == 2
     lora_b = next(p for n, p in model.named_parameters() if "lora_B" in n)
     assert lora_b.shape[0] == 1
@@ -440,8 +440,8 @@ def test_heads_only_checkpoint_has_no_lora(tmp_path):
     assert int(_last_row(model, [10, 20, 251]).argmax()) == LABELS[1]
 
 
-def test_pre_streams_layout_is_unchanged(tmp_path):
-    """No ``streams``: every slot keeps its LoRA row and its probe-bank row."""
+def test_legacy_layout_is_unchanged(tmp_path):
+    """No ``slots``: every slot keeps its LoRA row and its probe-bank row."""
     model = _compose(
         tmp_path,
         [
@@ -453,7 +453,7 @@ def test_pre_streams_layout_is_unchanged(tmp_path):
         adapter_kinds=["lora", "probe", "probe"],
         probe_label_token_ids=[None, LABELS, LABELS],
     )
-    assert model.config.streams is None
+    assert model.config.slots is None
     assert model.model.probe_head.weight.shape[0] == 3
     lora_b = next(p for n, p in model.named_parameters() if "lora_B" in n)
     assert lora_b.shape[0] == 3

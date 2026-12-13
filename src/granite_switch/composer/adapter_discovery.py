@@ -112,14 +112,14 @@ def discover_adapters_from_yaml(
     """Discover adapters from a YAML manifest file.
 
     Reads a YAML manifest that maps adapter names to their paths and types.
-    An entry can also make its slot a **head stream** (``granite_switch.streams``)
+    An entry can also make its slot a **head slot** (``granite_switch.slots``)
     with these extra keys:
 
     .. code-block:: yaml
 
         hallucination:
           path: /path/to/head
-          kind: probe               # the stream type; "lora" when omitted
+          kind: probe               # the slot type; "lora" when omitted
           labels: [faithful, hallucinated]
           layer: 12                 # optional decoder layer; omit for the final norm
           output: {mode: merge, weight: 0.5}   # optional; select by default
@@ -127,7 +127,7 @@ def discover_adapters_from_yaml(
 
     ``type`` and ``kind`` are independent axes: ``type`` is an adapter's LoRA
     technology (lora vs alora, which drives token placement) and is not used for
-    a head, whose marker always goes last; ``kind`` is the stream type. Without
+    a head, whose marker always goes last; ``kind`` is the slot type. Without
     any of these keys an entry is a plain adapter. The label words become token
     ids at compose time (see :func:`tokenizer_setup.resolve_label_token_ids`).
 
@@ -164,10 +164,10 @@ def discover_adapters_from_yaml(
                 # Use manifest path as source for traceability
                 found.append((adapter_path, name, tech, manifest_path))
 
-                # Optional head streams (granite_switch.streams): kind is the
-                # stream type; the rest fills the slot's stream entry.
-                stream_keys = ("kind", "labels", "layer", "output", "settings")
-                if any(info.get(k) is not None for k in stream_keys):
+                # Optional head slots (granite_switch.slots): kind is the
+                # slot type; the rest fills the slot's entry.
+                slot_keys = ("kind", "labels", "layer", "output", "settings")
+                if any(info.get(k) is not None for k in slot_keys):
                     head_meta[name] = {
                         "kind": info.get("kind") or "lora",
                         "labels": info.get("labels"),

@@ -102,7 +102,7 @@ from granite_switch.hf.switch.codes import (
     KerdockDGCodeGenerator,
     recover_count_from_signal,
 )
-from granite_switch.streams.split import (
+from granite_switch.slots.split import (
     build_head_slot_lut,
     split_head_indices,
 )
@@ -336,7 +336,7 @@ class MultiSwitch(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Split ``[total_tokens]`` into (lora_indices, head_indices).
 
-        See :func:`granite_switch.streams.split.split_head_indices`.
+        See :func:`granite_switch.slots.split.split_head_indices`.
         """
         return split_head_indices(self.adapter_kind_lut, adapter_indices)
 

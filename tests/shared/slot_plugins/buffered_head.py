@@ -4,7 +4,7 @@
 import torch
 from torch import nn
 
-from granite_switch.streams import HeadType, register_head_type
+from granite_switch.slots import HeadType, register_head_type
 
 
 class BufferedHeads(nn.Module):

@@ -23,7 +23,7 @@ class SwitchedProbeHead(nn.Module):
     Args:
         hidden_size: Input feature dimension (the model hidden size).
         num_rows: Bank rows: ``1 + max(head_row)`` over the probe slots, or
-            ``num_adapters`` for a checkpoint composed before streams, which
+            ``num_adapters`` for a checkpoint without slot entries, which
             kept one row per slot.
         max_num_labels: Padded label width of the bank (``max`` over the per-slot
             label counts). Keeping this uniform is what lets every slot's head

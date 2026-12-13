@@ -51,24 +51,24 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
     substitution.
 
     Args:
-        num_adapters (int): Number of slots: adapters and head streams.
+        num_adapters (int): Number of slots: adapters and head slots.
             Default: 0. Index 0 always means "base / no adapter".
         adapter_token_ids (List[int]): Token IDs for adapter control.
             Length: num_adapters (or num_adapters + 1 with a leading base-reset
             token). Must be unique. adapter_token_ids[i] activates slot i+1
-            (1-indexed output), an adapter or a head stream.
+            (1-indexed output), an adapter or a head slot.
             Output 0 = base.
         adapter_substitute_token_ids (List[int]): Token IDs whose embeddings
             replace the control-token embeddings before the decoder runs.
             Length: num_adapters (or num_adapters + 1 with a leading base-reset
             token). Required when num_adapters > 0.
-        streams (List[dict]): One stream entry per slot, saying what it runs:
+        slots (List[dict]): One slot entry per slot, saying what it runs:
             ``{"type": "lora"}`` for an adapter, or a head type's entry (read
             layer, bank row, output, settings). See
-            ``granite_switch.streams`` and docs/STREAM_API.md. None for a
-            checkpoint composed before streams: its entries are rebuilt from
+            ``granite_switch.slots`` and docs/SLOT_API.md. None for a
+            checkpoint composed before slot entries: its entries are rebuilt from
             ``adapter_kinds``, ``probe_label_token_ids`` and
-            ``probe_read_layers``, which a streams checkpoint also keeps,
+            ``probe_read_layers``, which a checkpoint with slot entries also keeps,
             derived from its entries, for metadata consumers. This does not
             make compact banks or custom head types readable by older runtimes.
 
@@ -231,9 +231,9 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         # Shadow Residual (SR) parameters
         cross_stream_rank: int | None = None,
         dual_stream: bool = False,
-        # Streams: what each slot runs (see granite_switch.streams)
-        streams: list[dict] | None = None,
-        # Pre-streams probe fields, still read from older checkpoints
+        # Slots: what each slot runs (see granite_switch.slots)
+        slots: list[dict] | None = None,
+        # Legacy probe fields, still read from older checkpoints
         adapter_kinds: list[str] | None = None,
         probe_label_token_ids: list[list[int] | None] | None = None,
         probe_read_layers: list[int | None] | None = None,
@@ -442,23 +442,23 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         self.max_lora_rank = max_lora_rank
         self.adapter_ranks = adapter_ranks
 
-        # Each slot is a stream (granite_switch.streams): "lora" for a LoRA /
+        # Each slot has a type (granite_switch.slots): "lora" for a LoRA /
         # aLoRA / Shadow Residual adapter, or a registered head type such as
-        # "probe". With ``streams`` given, a slot's kind is its stream type.
-        # Without it (every checkpoint composed before streams), adapter_kinds
-        # and the probe_* fields below say the same thing, and the stream
-        # entries are rebuilt from them (streams.spec._legacy_entries).
-        self.streams = streams
-        if streams is not None:
-            from .streams.spec import parse_entries
+        # "probe". With ``slots`` given, a slot's kind is its slot type.
+        # Without it (every checkpoint composed before slot entries), adapter_kinds
+        # and the probe_* fields below say the same thing, and the slot
+        # entries are rebuilt from them (slots.spec._legacy_entries).
+        self.slots = slots
+        if slots is not None:
+            from .slots.spec import parse_entries
 
-            kinds_from_streams = [s.type for s in parse_entries(streams, num_adapters)]
-            if adapter_kinds is not None and list(adapter_kinds) != kinds_from_streams:
+            kinds_from_slots = [s.type for s in parse_entries(slots, num_adapters)]
+            if adapter_kinds is not None and list(adapter_kinds) != kinds_from_slots:
                 raise ValueError(
-                    f"adapter_kinds {adapter_kinds} disagree with the streams' "
-                    f"types {kinds_from_streams}."
+                    f"adapter_kinds {adapter_kinds} disagree with the slot entries' "
+                    f"types {kinds_from_slots}."
                 )
-            adapter_kinds = kinds_from_streams
+            adapter_kinds = kinds_from_slots
         _VALID_KINDS = ("lora", "probe")
         if adapter_kinds is None:
             adapter_kinds = ["lora"] * num_adapters
@@ -468,12 +468,12 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
                     f"adapter_kinds length ({len(adapter_kinds)}) must equal "
                     f"num_adapters ({num_adapters})."
                 )
-            # A streams checkpoint may name any registered type; the registry
+            # A checkpoint with slot entries may name any registered type; the registry
             # checks it when the model is built. The legacy fields knew two.
             invalid = [
                 k
                 for k in adapter_kinds
-                if not isinstance(k, str) or (streams is None and k not in _VALID_KINDS)
+                if not isinstance(k, str) or (slots is None and k not in _VALID_KINDS)
             ]
             if invalid:
                 raise ValueError(
@@ -506,7 +506,7 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
                     raise ValueError(
                         f"non-probe slot {i} must have no label token ids; got {ids!r}."
                     )
-        elif streams is None and any(k == "probe" for k in adapter_kinds):
+        elif slots is None and any(k == "probe" for k in adapter_kinds):
             raise ValueError(
                 "adapter_kinds declares a probe slot but "
                 "probe_label_token_ids is unset. The probe exit emits its "
@@ -543,25 +543,24 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
                     )
         self.probe_read_layers = probe_read_layers
 
-        # Derived metadata: a streams checkpoint also writes the
-        # pre-streams probe fields, from its probe entries. This version reads
+        # Derived metadata: a checkpoint with slot entries also writes the
+        # legacy probe fields, from its probe entries. This version reads
         # the entries; the copies are never read back.
-        if streams is not None:
+        if slots is not None:
             probe_label_token_ids = [
                 list((e.get("output") or {}).get("token_ids") or [])
                 if e.get("type") == "probe"
                 else None
-                for e in streams
+                for e in slots
             ]
             self.probe_label_token_ids = probe_label_token_ids
             self.probe_read_layers = [
-                e.get("read_layer") if e.get("type") == "probe" else None
-                for e in streams
+                e.get("read_layer") if e.get("type") == "probe" else None for e in slots
             ]
-        # Derived: LoRA rows. A streams checkpoint keeps one row per adapter
+        # Derived: LoRA rows. A checkpoint with slot entries keeps one row per adapter
         # slot (heads take none); every older one has a row per slot, and the
         # rank of a head slot's row is the placeholder compose wrote for it.
-        if streams is not None:
+        if slots is not None:
             lora_slots = [i for i, k in enumerate(adapter_kinds) if k == "lora"]
         else:
             lora_slots = list(range(num_adapters))
@@ -588,7 +587,7 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         if lora_target_modules is None:
             lora_target_modules = []
 
-            # A streams checkpoint with heads only has no LoRA rows, so it gets
+            # A checkpoint with slot entries and heads only has no LoRA rows, so it gets
             # no LoRA wrappers either: its layers are the base's plain linears.
             if self.num_adapters > 0 and self.num_lora_rows > 0:
                 # Attention modules: the switch model is attention-only, so

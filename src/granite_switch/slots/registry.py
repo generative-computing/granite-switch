@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The head-type registry: how a stream type plugs in.
+"""The head-type registry: how a slot type plugs in.
 
 A head type is a :class:`HeadType` subclass, registered under its ``name``.
 The model builds one module per type per backend, holding every slot of that
@@ -10,9 +10,9 @@ A type registers in one of two ways:
 
 * built in -- :mod:`.types` registers its types when imported (``probe``);
 * as a plugin -- an installed package names the class under the
-  ``granite_switch.streams`` entry-point group, keyed by the type's ``name``::
+  ``granite_switch.slots`` entry-point group, keyed by the type's ``name``::
 
-      [project.entry-points."granite_switch.streams"]
+      [project.entry-points."granite_switch.slots"]
       mlp_head = "my_package.mlp_head:MLPHeadType"
 
   Granite Switch imports it the first time a checkpoint names ``mlp_head``.
@@ -21,7 +21,7 @@ A type registers in one of two ways:
 
 A name belongs to one class: registering a different class under a name that
 is taken is refused, so a plugin can't replace the built-in ``probe``. See
-docs/STREAM_API.md for a worked example.
+docs/SLOT_API.md for a worked example.
 """
 
 from importlib.metadata import EntryPoint, entry_points
@@ -33,15 +33,15 @@ from torch import nn
 if TYPE_CHECKING:
     from granite_switch.config import GraniteSwitchConfig
 
-    from .spec import StreamSpec
+    from .spec import SlotSpec
 
-ENTRY_POINT_GROUP = "granite_switch.streams"
+ENTRY_POINT_GROUP = "granite_switch.slots"
 
 _REGISTRY: dict[str, type["HeadType"]] = {}
 
 
 class HeadType:
-    """Base class of a head stream type: subclass it to add one.
+    """Base class of a head slot type: subclass it to add one.
 
     A head reads the hidden state at its slot's marker token and returns one
     score per output token; Granite Switch writes the scores into that row's
@@ -61,24 +61,24 @@ class HeadType:
 
     HF passes only the marker tokens. vLLM passes every token of the step and
     runs the module inside a CUDA graph, so the module must not read values back
-    to Python or let a shape depend on the data (docs/STREAM_API.md).
+    to Python or let a shape depend on the data (docs/SLOT_API.md).
     """
 
-    #: The ``type`` of the stream entries this class serves (required).
+    #: The ``type`` of the slot entries this class serves (required).
     name: str = ""
 
     #: The file a slot's folder ships; compose reads it into the slot's row.
     weights_file: str = "head.safetensors"
 
     #: The model attribute holding the module, and so its checkpoint key prefix
-    #: (``model.<module_name>.*``). None means ``stream_<name>``.
+    #: (``model.<module_name>.*``). None means ``head_<name>``.
     module_name: str | None = None
 
-    def check(self, spec: "StreamSpec", config: "GraniteSwitchConfig") -> None:
+    def check(self, spec: "SlotSpec", config: "GraniteSwitchConfig") -> None:
         """Validate one slot's ``spec.settings``; raise ``ValueError`` if invalid."""
 
     def hf_module(
-        self, specs: "list[StreamSpec]", config: "GraniteSwitchConfig"
+        self, specs: "list[SlotSpec]", config: "GraniteSwitchConfig"
     ) -> nn.Module:
         """Build the HF module that holds every slot of this type.
 
@@ -88,7 +88,7 @@ class HeadType:
         raise NotImplementedError
 
     def vllm_module(
-        self, specs: "list[StreamSpec]", config: "GraniteSwitchConfig"
+        self, specs: "list[SlotSpec]", config: "GraniteSwitchConfig"
     ) -> nn.Module:
         """Build the vLLM module; by default the HF one, which must then follow
         the vLLM rules above."""
@@ -99,7 +99,7 @@ class HeadType:
         module: nn.Module,
         row: int,
         state: dict[str, torch.Tensor],
-        spec: "StreamSpec",
+        spec: "SlotSpec",
     ) -> None:
         """Copy one slot's trained weights into ``module`` under ``torch.no_grad()``.
 
@@ -108,7 +108,7 @@ class HeadType:
             row: the slot's bank row, ``spec.head_row`` (0-based; the module's
                 ``rows`` argument is this plus one).
             state: the tensors of the slot's ``weights_file``.
-            spec: the slot's stream entry.
+            spec: the slot's entry.
         """
         raise NotImplementedError
 
@@ -129,11 +129,11 @@ def register_head_type(cls: type[HeadType]) -> type[HeadType]:
         raise ValueError(f"{cls.__name__} has no name.")
     if not isinstance(cls.name, str) or not cls.name.isidentifier():
         raise ValueError(f"Head type name must be an identifier; got {cls.name!r}.")
-    attr = cls.module_name if cls.module_name is not None else f"stream_{cls.name}"
+    attr = cls.module_name if cls.module_name is not None else f"head_{cls.name}"
     if not isinstance(attr, str) or not attr.isidentifier() or attr.startswith("_"):
         raise ValueError(f"Head module_name must be a public identifier; got {attr!r}.")
     if cls.name == "lora":
-        raise ValueError("'lora' is the built-in adapter stream, not a head type.")
+        raise ValueError("'lora' is the built-in adapter type, not a head type.")
     taken = _REGISTRY.get(cls.name)
     if taken is not None and _qualname(taken) != _qualname(cls):
         raise ValueError(
@@ -141,7 +141,7 @@ def register_head_type(cls: type[HeadType]) -> type[HeadType]:
             f"{_qualname(cls)} can't take its name."
         )
     for name, registered in _REGISTRY.items():
-        other_attr = registered.module_name or f"stream_{name}"
+        other_attr = registered.module_name or f"head_{name}"
         if name != cls.name and attr == other_attr:
             raise ValueError(
                 f"Head module_name {attr!r} is already used by head type {name!r}; "
@@ -174,7 +174,7 @@ def get_head_type(name: str) -> HeadType:
     cls = _REGISTRY.get(name)
     if cls is None:
         raise ValueError(
-            f"Unknown stream type {name!r}. Known: {head_type_names()}. A plugin "
+            f"Unknown slot type {name!r}. Known: {head_type_names()}. A plugin "
             f"type registers under the {ENTRY_POINT_GROUP!r} entry-point group; "
             "install its package."
         )

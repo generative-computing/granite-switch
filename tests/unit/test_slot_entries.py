@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Stream entries without a model (``granite_switch.streams``).
+"""Slot entries without a model (``granite_switch.slots``).
 
 CPU, configs only. Covers:
 
 * the registry (built-in probe, plugins by entry point, refused names, the
   defaults a head type inherits);
-* stream entries: validation and refusals, and the legacy entries rebuilt from
-  the pre-streams probe fields;
+* slot entries: validation and refusals, and the legacy entries rebuilt from
+  the legacy probe fields;
 * the two output modes, ``select`` and ``merge``.
 """
 
@@ -14,25 +14,25 @@ import pytest
 import torch
 
 from granite_switch.config import GraniteSwitchConfig
-from granite_switch.streams import (
+from granite_switch.slots import (
     HeadType,
     get_head_type,
     head_type_names,
     register_head_type,
-    stream_specs,
+    slot_specs,
 )
-from granite_switch.streams import routing as stream_routing
-from granite_switch.streams.outputs import apply_head_scores, output_tables
-from granite_switch.streams.registry import _REGISTRY
-from granite_switch.streams.spec import parse_entries
-from tests.shared.stream_plugins.mlp_head import MLP_HEAD_FILE
+from granite_switch.slots import routing as slot_routing
+from granite_switch.slots.outputs import apply_head_scores, output_tables
+from granite_switch.slots.registry import _REGISTRY
+from granite_switch.slots.spec import parse_entries
+from tests.shared.slot_plugins.mlp_head import MLP_HEAD_FILE
 
 LABELS = [100, 200]
 HIDDEN = 64
 
 
 def _probe(row, labels=LABELS, **extra):
-    """A probe slot's stream entry, selecting over ``labels``."""
+    """A probe slot's entry, selecting over ``labels``."""
     return {
         "type": "probe",
         "head_row": row,
@@ -41,13 +41,13 @@ def _probe(row, labels=LABELS, **extra):
     }
 
 
-def _config(streams, **extra):
+def _config(slots, **extra):
     """A config for the entry tests; no model is built from it.
 
-    ``streams=None`` is a checkpoint composed before streams: pass its
+    ``slots=None`` is a checkpoint composed before slot entries: pass its
     ``adapter_kinds`` and probe fields in ``extra``.
     """
-    n = len(streams if streams is not None else extra["adapter_kinds"])
+    n = len(slots if slots is not None else extra["adapter_kinds"])
     return GraniteSwitchConfig(
         vocab_size=300,
         hidden_size=HIDDEN,
@@ -62,7 +62,7 @@ def _config(streams, **extra):
         adapter_names=[f"s{i + 1}" for i in range(n)],
         max_lora_rank=4,
         adapter_ranks=[4] * n,
-        streams=streams,
+        slots=slots,
         **extra,
     )
 
@@ -76,14 +76,14 @@ class TestRegistry:
         assert get_head_type("probe").weights_file == "probe_head.safetensors"
 
     def test_unknown_type_names_the_known_ones(self):
-        with pytest.raises(ValueError, match="Unknown stream type 'nope'.*'probe'"):
+        with pytest.raises(ValueError, match="Unknown slot type 'nope'.*'probe'"):
             get_head_type("nope")
 
     def test_lora_is_not_a_head_type(self):
         class Bad(HeadType):
             name = "lora"
 
-        with pytest.raises(ValueError, match="built-in adapter stream"):
+        with pytest.raises(ValueError, match="built-in adapter type"):
             register_head_type(Bad)
 
     def test_a_type_needs_a_name(self):
@@ -100,7 +100,7 @@ class TestRegistry:
     @staticmethod
     def _install(monkeypatch, entry_points):
         """Stand in for the installed entry points; returns the lookups made."""
-        from granite_switch.streams import registry
+        from granite_switch.slots import registry
 
         seen = []
 
@@ -133,7 +133,7 @@ class TestRegistry:
         try:
             assert isinstance(get_head_type("ep_type"), EntryPointType)
             # Only the entry point for the name asked is looked up.
-            assert seen == [("granite_switch.streams", "ep_type")]
+            assert seen == [("granite_switch.slots", "ep_type")]
         finally:
             _REGISTRY.pop("ep_type", None)
 
@@ -215,9 +215,9 @@ class TestRegistry:
 
 
 # --------------------------------------------------------------------------- #
-# Stream entries
+# Slot entries
 # --------------------------------------------------------------------------- #
-class TestStreamEntries:
+class TestSlotEntries:
     def test_parses_lora_and_head_entries(self):
         specs = parse_entries(
             [
@@ -236,7 +236,7 @@ class TestStreamEntries:
         "entry, message",
         [
             ({"read_layer": 1}, "must be a dict with a type"),
-            ({"type": "lora", "head_row": 0}, "LoRA stream; it takes no"),
+            ({"type": "lora", "head_row": 0}, "LoRA slot; it takes no"),
             ({**_probe(0), "output": {"mode": "add", "token_ids": [1]}}, "output.mode"),
             ({**_probe(0), "output": {"token_ids": []}}, "token_ids must be non-empty"),
             (
@@ -304,7 +304,7 @@ class TestStreamEntries:
         # is never reached, so the head would silently score nothing.
         config = _config([{"type": "lora"}, head])  # 2 decoder layers
         with pytest.raises(ValueError, match=r"has decoder layers 0\.\.1"):
-            stream_specs(config)
+            slot_specs(config)
 
     def test_one_entry_per_slot(self):
         with pytest.raises(ValueError, match="one entry per slot"):
@@ -312,60 +312,60 @@ class TestStreamEntries:
 
     def test_head_rows_are_distinct_per_type(self):
         with pytest.raises(ValueError, match="share a head_row"):
-            stream_specs(_config([_probe(0), _probe(0)]))
+            slot_specs(_config([_probe(0), _probe(0)]))
 
     def test_config_round_trips(self, tmp_path):
-        streams = [{"type": "lora"}, _probe(0, read_layer=1)]
-        config = _config(streams)
+        slots = [{"type": "lora"}, _probe(0, read_layer=1)]
+        config = _config(slots)
         config.save_pretrained(tmp_path)
         loaded = GraniteSwitchConfig.from_pretrained(tmp_path)
-        assert loaded.streams == streams
-        assert stream_specs(loaded) == stream_specs(config)
+        assert loaded.slots == slots
+        assert slot_specs(loaded) == slot_specs(config)
 
-    def test_kinds_and_probe_fields_follow_the_streams(self):
+    def test_kinds_and_probe_fields_follow_the_slots(self):
         config = _config([{"type": "lora"}, _probe(0, read_layer=1)])
         assert config.adapter_kinds == ["lora", "probe"]
         assert config.probe_label_token_ids == [None, LABELS]
         assert config.probe_read_layers == [None, 1]
-        assert stream_routing.head_control_token_ids(config) == [251]
+        assert slot_routing.head_control_token_ids(config) == [251]
 
-    def test_adapter_kinds_must_agree_with_the_streams(self):
-        with pytest.raises(ValueError, match="disagree with the streams"):
+    def test_adapter_kinds_must_agree_with_the_slots(self):
+        with pytest.raises(ValueError, match="disagree with the slot entries"):
             _config([{"type": "lora"}, _probe(0)], adapter_kinds=["lora", "lora"])
 
     def test_legacy_fields_rebuild_the_same_entries(self):
-        """A pre-streams probe checkpoint: entries come from its probe fields."""
+        """A legacy probe checkpoint: entries come from its probe fields."""
         legacy = _config(
             None,
             adapter_kinds=["lora", "probe"],
             probe_label_token_ids=[None, LABELS],
             probe_read_layers=[None, 1],
         )
-        assert legacy.streams is None
-        (lora, probe) = stream_specs(legacy)
+        assert legacy.slots is None
+        (lora, probe) = slot_specs(legacy)
         assert not lora.is_head
-        # The pre-streams bank had one row per slot: the head row is the slot's.
+        # The legacy bank had one row per slot: the head row is the slot's.
         assert (probe.type, probe.head_row, probe.read_layer) == ("probe", 1, 1)
         assert probe.token_ids == tuple(LABELS)
         # ... and every slot kept its LoRA row.
         assert legacy.num_lora_rows == 2
-        assert stream_routing.lora_rows(legacy) == [1, 2]
+        assert slot_routing.lora_rows(legacy) == [1, 2]
 
 
 @pytest.mark.parametrize("token_id", [300, 999])
 def test_output_ids_are_checked_before_model_execution(token_id):
     with pytest.raises(ValueError, match="token_ids must be below vocab_size"):
-        stream_specs(_config([_probe(0, labels=[token_id])]))
+        slot_specs(_config([_probe(0, labels=[token_id])]))
 
 
 @pytest.mark.parametrize("entry", ["probe", {}, {"type": None}, {"type": []}])
-def test_config_errors_name_the_stream_entry(entry):
-    with pytest.raises(ValueError, match=r"streams\[0\]"):
+def test_config_errors_name_the_slot_entry(entry):
+    with pytest.raises(ValueError, match=r"slots\[0\]"):
         _config([entry])
 
 
-def test_streams_must_be_a_list():
-    with pytest.raises(ValueError, match="streams must be a list of entries"):
+def test_slots_must_be_a_list():
+    with pytest.raises(ValueError, match="slots must be a list of entries"):
         parse_entries({"type": "lora"}, 1)
 
 
@@ -373,7 +373,7 @@ def test_streams_must_be_a_list():
 # Output modes
 # --------------------------------------------------------------------------- #
 def _specs(*heads):
-    """Stream specs: slot 1 a LoRA, then one head per ``(mode, token_ids, weight)``."""
+    """Slot specs: slot 1 a LoRA, then one head per ``(mode, token_ids, weight)``."""
     entries = [{"type": "lora"}] + [
         {
             "type": "probe",

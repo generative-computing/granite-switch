@@ -12,8 +12,8 @@ uses the same control-token machinery (one `<|name|>` token, one adapter index) 
 configured layer's activation to produce per-label logits. Probe and generation-adapter slots can
 coexist in one checkpoint; a request selects one slot. A probe reads the base model's state.
 
-The probe is the first **head stream** type of Granite Switch's stream API. Other head types plug
-in the same way, with no change to Granite Switch; see [The Stream API](../../docs/STREAM_API.md).
+The probe is the first **head slot** type of Granite Switch's slot API. Other head types plug
+in the same way, with no change to Granite Switch; see [The Slot API](../../docs/SLOT_API.md).
 
 At inference the verdict does not come back as a raw score vector. Each label word is resolved to a
 single token id at compose time, and the model rewrites the request's final logit row so that the
@@ -126,11 +126,11 @@ slot name to its path and metadata:
 # ./adapters.yaml (one probe slot)
 safety:
   path: ./safety-head/safety/granite-4.1-3b/lora
-  kind: probe                # the stream type: a probe head (default "lora" when omitted)
+  kind: probe                # the slot type: a probe head (default "lora" when omitted)
   labels: [safe, unsafe]     # label words, resolved to single token ids at compose
 ```
 
-`kind` is the slot's stream type. An adapter entry's `type` (its LoRA technology, `lora` or
+`kind` is the slot's type. An adapter entry's `type` (its LoRA technology, `lora` or
 `alora`) decides where its control token goes; a probe's control token always goes last, so a probe
 entry needs no `type`. A plain adapter entry simply omits `kind`/`labels`.
 
@@ -224,14 +224,14 @@ Compose will:
 
 
 ```
-Head streams:
+Head slots:
   safety (probe) → select over token ids [19193, 39257] @ final norm
   faithfulness (probe) → select over token ids [19045, 14176, 60668] @ final norm
 ```
 
 A slot with `layer: 20` prints `@ layer 20` instead.
 
-The resulting `config.json` holds one **stream entry** per slot, under `streams`, as plain
+The resulting `config.json` holds one **slot entry** per slot, under `slots`, as plain
 lists/ints, so it round-trips through `save_pretrained`/`from_pretrained` with no custom code, and
 both the HF and vLLM backends read it identically. A probe's entry:
 
@@ -249,8 +249,8 @@ both the HF and vLLM backends read it identically. A probe's entry:
 
 `config.json` also keeps the older probe fields (`adapter_kinds`, `probe_label_token_ids`,
 `probe_read_layers`), derived from the entries, for tools that read those fields. A
-checkpoint composed before stream entries has only those fields and still loads: its entries are
-rebuilt from them. See [The Stream API](../../docs/STREAM_API.md) for every field.
+checkpoint composed before slot entries has only those fields and still loads: its entries are
+rebuilt from them. See [The Slot API](../../docs/SLOT_API.md) for every field.
 
 Note that the label *words* are not stored — only their token ids. Compose resolves and prints the
 words, but `config.json` keeps ids, so recovering the words means decoding them with the
@@ -329,7 +329,7 @@ channel.
 ## How it works (brief)
 
 - **Routing.** A probe control token selects its slot like any adapter; its position is routed
-  out of the LoRA stream and the head reads the base model's activation there.
+  away from the LoRA path and the head reads the base model's activation there.
 - **Padded head bank.** All probes share one tensor, one row per probe slot, padded to the widest
   slot's label count, keeping the vLLM head one compile-safe matmul.
 - **Scoring.** Intermediate-layer slots are scored as that layer runs, final-layer slots after the
@@ -341,7 +341,7 @@ channel.
 
 ## Related
 
-- [The Stream API](../../docs/STREAM_API.md) — stream entries, and how to write a new head
+- [The Slot API](../../docs/SLOT_API.md) — slot entries, and how to write a new head
   type.
 - [Bring Your Own Adapter](build_your_own_adapter.md) — train and compose a LoRA adapter.
 - [Composer README](../../src/granite_switch/composer/README.md) — full compose CLI reference.

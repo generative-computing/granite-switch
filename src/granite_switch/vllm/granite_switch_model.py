@@ -45,8 +45,8 @@ from vllm.multimodal import MULTIMODAL_REGISTRY
 from vllm.sequence import IntermediateTensors
 
 from granite_switch.config import GraniteSwitchConfig
-from granite_switch.streams import routing as stream_routing
-from granite_switch.streams.outputs import apply_head_scores, fit_head_scores
+from granite_switch.slots import routing as slot_routing
+from granite_switch.slots.outputs import apply_head_scores, fit_head_scores
 from granite_switch.token_exchange import apply_token_exchange
 
 from .audio.processor import (
@@ -218,60 +218,58 @@ class GraniteSwitchModel(nn.Module):
         # 4. RMS Layer norm
         self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         # Attach heads after core attributes exist, so no plugin can replace them.
-        self._init_streams(config)
+        self._init_slots(config)
         if self._head_types:
             # Packed scores assume the ordinary sampler's row selection.
             if vllm_config.speculative_config is not None:
-                raise ValueError("Head streams do not support speculative decoding.")
+                raise ValueError("Head slots do not support speculative decoding.")
             if vllm_config.parallel_config.use_ubatching:
-                raise ValueError("Head streams do not support microbatching.")
+                raise ValueError("Head slots do not support microbatching.")
 
-    def _init_streams(self, config) -> None:
-        """Build the stream routing tables forward reads, and the head modules.
+    def _init_slots(self, config) -> None:
+        """Build the slot routing tables forward reads, and the head modules.
 
         One module per head type, each holding every slot of that type. Every
-        table is a buffer built once from ``config.streams``: forward never asks
+        table is a buffer built once from ``config.slots``: forward never asks
         which type it runs, and copying a list to CUDA inside forward would
         break graph capture.
         """
         if config.num_adapters > 0:
-            # Slot -> 1 + LoRA row (0 = no LoRA): a streams checkpoint keeps
+            # Slot -> 1 + LoRA row (0 = no LoRA): a checkpoint with slot entries keeps
             # LoRA rows for adapter slots only.
             self.register_buffer(
-                "lora_row_lut_t", stream_routing.lora_row_lut(config), persistent=False
+                "lora_row_lut_t", slot_routing.lora_row_lut(config), persistent=False
             )
-        heads = stream_routing.build_head_modules(config, "vllm")
+        heads = slot_routing.build_head_modules(config, "vllm")
         self._head_types = list(heads)
         self._head_min_widths = {
-            stream_routing.module_attr(name): max(s.num_outputs for s in specs)
-            for name, specs in stream_routing.head_specs(config).items()
+            slot_routing.module_attr(name): max(s.num_outputs for s in specs)
+            for name, specs in slot_routing.head_specs(config).items()
         }
         self._head_layer_groups: dict[int, list[tuple[str, str, str]]] = {}
         self._head_final_groups: list[tuple[str, str, str]] = []
-        self._head_width = stream_routing.max_head_outputs(config)
+        self._head_width = slot_routing.max_head_outputs(config)
         if not heads:
             return
         # Per slot: output token ids, score columns, mode and merge weight, so
         # the logits rewrite gathers them with no host reads.
-        for key, table in stream_routing.head_outputs(config).items():
+        for key, table in slot_routing.head_outputs(config).items():
             self.register_buffer(f"head_out_{key}_t", table, persistent=False)
 
         self.register_buffer(
             "head_control_token_ids_t",
-            torch.tensor(
-                stream_routing.head_control_token_ids(config), dtype=torch.long
-            ),
+            torch.tensor(slot_routing.head_control_token_ids(config), dtype=torch.long),
             persistent=False,
         )
         # Index 0 is a sentinel so a 1-based slot id indexes it directly.
         self.register_buffer(
-            "head_slot_mask_t", stream_routing.head_slot_mask(config), persistent=False
+            "head_slot_mask_t", slot_routing.head_slot_mask(config), persistent=False
         )
 
         # Per read layer (None = final), per head type: the type's slot ids and
         # its slot -> 1 + row table. Store buffer names, not tensors:
         # Module.to() replaces registered buffers.
-        for layer, types in stream_routing.read_groups(config).items():
+        for layer, types in slot_routing.read_groups(config).items():
             for name, slot_ids in types.items():
                 tag = f"{'final' if layer is None else layer}_{name}"
                 self.register_buffer(
@@ -281,11 +279,11 @@ class GraniteSwitchModel(nn.Module):
                 )
                 self.register_buffer(
                     f"_head_rows_{tag}",
-                    stream_routing.row_lut(config, name),
+                    slot_routing.row_lut(config, name),
                     persistent=False,
                 )
                 group = (
-                    stream_routing.module_attr(name),
+                    slot_routing.module_attr(name),
                     f"_head_slots_{tag}",
                     f"_head_rows_{tag}",
                 )
@@ -293,7 +291,7 @@ class GraniteSwitchModel(nn.Module):
                     self._head_final_groups.append(group)
                 else:
                     self._head_layer_groups.setdefault(layer, []).append(group)
-        stream_routing.attach_head_modules(self, heads)
+        slot_routing.attach_head_modules(self, heads)
 
     def get_input_embeddings(self, input_ids: torch.Tensor) -> torch.Tensor:
         return self.embed_tokens(input_ids)
@@ -416,13 +414,13 @@ class GraniteSwitchModel(nn.Module):
             assert intermediate_tensors is not None
             adapter_indices = intermediate_tensors["adapter_indices"]
 
-        # Split the single adapter_indices stream into a LoRA stream and a
-        # head stream. Head positions are zeroed in lora_indices (so the LoRA
-        # path no-ops there).
+        # Split adapter_indices into LoRA indices and head indices. Head
+        # positions are zeroed in lora_indices (so the LoRA path no-ops
+        # there).
         if self.switch is not None:
             lora_indices, head_indices = self.switch.split_indices(adapter_indices)
-            # The LoRA tensors are indexed by row, not by slot: a streams
-            # checkpoint keeps rows for adapter slots only. Everything
+            # The LoRA tensors are indexed by row, not by slot: a checkpoint
+            # with slot entries keeps rows for adapter slots only. Everything
             # downstream (kernel metadata, layer reads, the SR merge) only tells
             # "no LoRA" (0) from "a LoRA" (> 0) apart from the kernel's own
             # remap, so it runs on rows from here on.
@@ -791,10 +789,10 @@ class GraniteSwitchForCausalLM(
         have to act where adapter_indices and hidden_states still share the
         same token dimension.
 
-        Head-stream exit: with head streams the hidden states carry packed
+        Head-slot exit: with head slots the hidden states carry packed
         (scores, slot id) columns; split them off, run the LM head on the
         real hidden state, then write each head marker's scores into its row
-        by its stream's output mode (select / merge, granite_switch.streams).
+        by its slot's output mode (select / merge, granite_switch.slots).
         Other rows keep their LM logits.
         """
         if self.model._head_types:
@@ -821,7 +819,7 @@ class GraniteSwitchForCausalLM(
         column can land on a LoRA slot, which has no head output, or out of
         range. Such a row maps to the sentinel 0 and is left as it was.
 
-        Branch-free, with no host reads (see ``streams.outputs``): every row
+        Branch-free, with no host reads (see ``slots.outputs``): every row
         gathers its slot's output from tables built at load time.
         """
         if logits is None or scores is None or slot is None:

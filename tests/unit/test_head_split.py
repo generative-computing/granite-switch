@@ -4,8 +4,8 @@
 import torch
 
 from granite_switch.config import GraniteSwitchConfig
-from granite_switch.streams.routing import head_control_token_ids
-from granite_switch.streams.split import (
+from granite_switch.slots.routing import head_control_token_ids
+from granite_switch.slots.split import (
     build_head_slot_lut,
     split_head_indices,
 )

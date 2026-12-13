@@ -84,21 +84,21 @@ class GraniteSwitchComposer:
         num_built_in = len(built_in_adapter_names)
         num_total = num_external + num_built_in
 
-        # Partition external slots by stream type: "lora" for adapters, any
-        # other (registered) type for head streams. With ``streams`` given, a
-        # slot's kind is its stream's type.
-        streams = kwargs.get("streams")
-        if streams is not None:
-            from granite_switch.streams.spec import parse_entries
+        # Partition external slots by slot type: "lora" for adapters, any
+        # other (registered) type for head slots. With ``slots`` given, a
+        # slot's kind is its slot's type.
+        slots = kwargs.get("slots")
+        if slots is not None:
+            from granite_switch.slots.spec import parse_entries
 
-            specs = parse_entries(streams, num_total)
+            specs = parse_entries(slots, num_total)
             if any(s.is_head for s in specs[num_external:]):
                 raise ValueError(
-                    "Built-in slots are empty LoRA adapters, not head streams."
+                    "Built-in slots are empty LoRA adapters, not head slots."
                 )
         ext_kinds = (
             [s.type for s in specs]
-            if streams is not None
+            if slots is not None
             else kwargs.get("adapter_kinds")
         )
         if ext_kinds is None:
@@ -108,12 +108,12 @@ class GraniteSwitchComposer:
         lora_slots = [i for i in range(num_external) if ext_kinds[i] == "lora"]
         head_slots = [i for i in range(num_external) if ext_kinds[i] != "lora"]
 
-        # A pre-streams compose (no ``streams``) gives every slot a row in
+        # A legacy compose (no ``slots``) gives every slot a row in
         # every LoRA tensor, the row equal to its position; LoRA weights are
-        # transferred in path order, so its LoRA slots must lead. A streams
+        # transferred in path order, so its LoRA slots must lead. A slots
         # compose numbers each bank's rows itself, so order is free.
         if (
-            streams is None
+            slots is None
             and head_slots
             and head_slots
             != list(range(lora_slots[-1] + 1 if lora_slots else 0, num_external))
@@ -205,7 +205,7 @@ class GraniteSwitchComposer:
 
             # Scatter the detected values back to slot positions; a head slot
             # gets the detected max rank as a placeholder (it has no LoRA row in
-            # a streams compose), keeping max(adapter_ranks) == max_lora_rank.
+            # a compose with slot entries), keeping max(adapter_ranks) == max_lora_rank.
             adapter_ranks = [lora_rank] * num_external
             for slot, rank in zip(lora_slots, lora_ranks):
                 adapter_ranks[slot] = rank
@@ -326,7 +326,7 @@ class GraniteSwitchComposer:
         if lora_adapter_paths:
             # --- Step 7: Transfer LoRA adapter weights ---
             # LoRA path i fills LoRA row i: the rows follow the adapter slots'
-            # order (a pre-streams compose's LoRA slots lead, checked above),
+            # order (a legacy compose's LoRA slots lead, checked above),
             # and adapter_alphas holds one alpha per LoRA path, in path order.
             adapter_mapping = transfer_adapter_weights(
                 lora_adapter_paths,
@@ -353,7 +353,7 @@ class GraniteSwitchComposer:
         if head_adapter_paths:
             # --- Step 7b: Transfer trained head weights ---
             # Each slot's type reads its own weights file and copies it into
-            # the slot's row of that type's bank (granite_switch.streams).
+            # the slot's row of that type's bank (granite_switch.slots).
             transfer_head_weights(
                 head_adapter_paths, [i + 1 for i in head_slots], model
             )

@@ -8,7 +8,7 @@ module scope. Each worker owns its records; the driver reads them through RPC.
 
 def install_probe_recorder(model):
     """Record after compute_logits, outside the compiled/captured forward."""
-    from granite_switch.streams import stream_specs
+    from granite_switch.slots import slot_specs
     from granite_switch.vllm.granite_switch_model import GraniteSwitchForCausalLM
 
     target = next(m for m in model.modules() if isinstance(m, GraniteSwitchForCausalLM))
@@ -19,7 +19,7 @@ def install_probe_recorder(model):
     h = config.hidden_size
     # Only the probe's bank is read back below; a checkpoint may have none.
     head = getattr(target.model, "probe_head", None)
-    specs = {s.slot: s for s in stream_specs(config)}
+    specs = {s.slot: s for s in slot_specs(config)}
 
     def compute_logits(hidden_states):
         logits = original(hidden_states)

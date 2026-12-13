@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Worker for ``test_stream_serving.py``: a streams checkpoint through vLLM.
+"""Worker for ``test_slot_serving.py``: a checkpoint with slot entries through vLLM.
 
 Each mode runs in its own subprocess, so only one engine is resident::
 
@@ -10,14 +10,14 @@ Each mode runs in its own subprocess, so only one engine is resident::
         GPU: serve every head request and an SR request, one at a time (twice,
         the second a replay of the first's shape) and in one mixed batch.
 
-The checkpoint is composed with ``streams=`` (compact LoRA rows), from a tiny
+The checkpoint is composed with ``slots=`` (compact LoRA rows), from a tiny
 base and one Shadow Residual adapter, with three heads:
 
 * ``tox``    -- an identity probe on the base model, read after the final norm;
 * ``tox_l0`` -- the same identity probe, read after decoder layer 0;
 * ``nudge``  -- the example ``mlp_head`` plugin, in merge mode.
 
-The plugin type is visible only through the ``granite_switch.streams`` entry
+The plugin type is visible only through the ``granite_switch.slots`` entry
 point: the test puts a dist-info on PYTHONPATH, and nothing here imports the
 plugin, so compose, HF and every vLLM process must discover it.
 """
@@ -60,7 +60,7 @@ def compose(out_dir, out_path):
 
     from granite_switch.composer import GraniteSwitchComposer
     from granite_switch.hf import GraniteSwitchForCausalLM
-    from granite_switch.streams.types.probe import PROBE_HEAD_FILE
+    from granite_switch.slots.types.probe import PROBE_HEAD_FILE
     from tests.composer.test_sr_compose_e2e import (
         HIDDEN,
         _create_base_model,
@@ -87,7 +87,7 @@ def compose(out_dir, out_path):
     )
     labels = _labels()
     tokens = _tokens()
-    streams = [
+    slots = [
         {"type": "lora"},
         {
             "type": "probe",
@@ -117,7 +117,7 @@ def compose(out_dir, out_path):
         adapter_token_ids=[tokens[n] for n in ("sr", *HEADS)],
         adapter_substitute_token_ids=[1, 2, 2, 2],
         adapter_names=["sr", *HEADS],
-        streams=streams,
+        slots=slots,
         switch_head_dim=16,
     ).eval()
     ckpt = out / "composed"
@@ -136,7 +136,7 @@ def compose(out_dir, out_path):
         reference[name] = last_row(requests[name])[labels].tolist()
     merged = last_row(requests["nudge"])
     with torch.no_grad():
-        hf.model.stream_mlp_head.w2.zero_()
+        hf.model.head_mlp_head.w2.zero_()
     lm = last_row(requests["nudge"])
     reference["nudge"] = merged[NUDGE_LABELS].tolist()
     reference["nudge_lm"] = lm[NUDGE_LABELS].tolist()

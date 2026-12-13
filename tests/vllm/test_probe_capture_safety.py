@@ -28,7 +28,7 @@ from granite_switch.vllm.granite_switch_model import (
 class _StubProbeHead(torch.nn.Module):
     """Score = row * hidden[:, 0], so a score shows which row and source it read.
 
-    A pre-streams config puts each probe slot's head at row ``slot - 1``, and
+    A legacy config puts each probe slot's head at row ``slot - 1``, and
     the model passes ``1 + row``, so here the row IS the slot id.
     """
 
@@ -37,7 +37,7 @@ class _StubProbeHead(torch.nn.Module):
 
 
 def _config(num_slots, read_layers=None, kinds=None):
-    """A tiny pre-streams config: per 1-based slot, its kind and read layer."""
+    """A tiny legacy config: per 1-based slot, its kind and read layer."""
     kinds = kinds or ["probe"] * num_slots
     read_layers = read_layers or [None] * num_slots
     return GraniteSwitchConfig(
@@ -67,21 +67,21 @@ def _config(num_slots, read_layers=None, kinds=None):
 
 
 class _Model(torch.nn.Module):
-    """Stands in for ``GraniteSwitchModel``: its real stream tables, a stub head.
+    """Stands in for ``GraniteSwitchModel``: its real slot tables, a stub head.
 
     ``read_layers``/``kinds`` are per 1-based slot; None reads the final layer.
     """
 
     _score_group = GraniteSwitchModel._score_group
 
-    def __init__(self, slot_of_marker, read_layers=None, kinds=None, streams=None):
+    def __init__(self, slot_of_marker, read_layers=None, kinds=None, slots=None):
         super().__init__()
         self.config = _config(max(slot_of_marker.values()), read_layers, kinds)
-        if streams is not None:
+        if slots is not None:
             self.config = GraniteSwitchConfig.from_dict(
-                {**self.config.to_dict(), "streams": streams}
+                {**self.config.to_dict(), "slots": slots}
             )
-        GraniteSwitchModel._init_streams(self, self.config)
+        GraniteSwitchModel._init_slots(self, self.config)
         self.probe_head = _StubProbeHead()
 
 
@@ -208,11 +208,11 @@ def test_head_output_rewrite_is_sync_free_and_exact():
     carry its own scores; a merge row adds 0.5 * its scores on its ids; every
     other row is unchanged.
     """
-    from granite_switch.streams import routing as stream_routing
+    from granite_switch.slots import routing as slot_routing
 
     wrapper = GraniteSwitchForCausalLM.__new__(GraniteSwitchForCausalLM)
     torch.nn.Module.__init__(wrapper)
-    streams = [
+    slots = [
         {"type": "lora"},
         {"type": "probe", "head_row": 0, "output": {"token_ids": [7, 9]}},
         {"type": "lora"},
@@ -223,11 +223,11 @@ def test_head_output_rewrite_is_sync_free_and_exact():
         },
     ]
     model = _Model(
-        {90: 2, 91: 4}, kinds=["lora", "probe", "lora", "probe"], streams=streams
+        {90: 2, 91: 4}, kinds=["lora", "probe", "lora", "probe"], slots=slots
     )
     wrapper.model, wrapper.config = model, model.config
     outputs = {2: ("select", [7, 9], 1.0), 4: ("merge", [11, 3, 5], 0.5)}
-    assert stream_routing.head_outputs(model.config)["ids"].shape == (5, 3)
+    assert slot_routing.head_outputs(model.config)["ids"].shape == (5, 3)
 
     g = torch.Generator().manual_seed(0)
     for dtype in (torch.float32, torch.bfloat16):

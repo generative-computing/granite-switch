@@ -1269,8 +1269,8 @@ def build():
     ]
     # External LoRA slots first, then head slots, each in manifest order (a
     # stable sort; False sorts before True). The composer takes any order when
-    # the config has stream entries; this keeps the slot layout of checkpoints
-    # composed before streams. Only the external slots are sorted: the
+    # the config has slot entries; this keeps the slot layout of checkpoints
+    # composed before slot entries. Only the external slots are sorted: the
     # built-ins must follow all of them, because the composer reads the first
     # len(adapter_paths) slots as external and the rest as built-ins.
     external_discovered.sort(
@@ -1440,19 +1440,19 @@ def build():
                 _anchor_text, _sub, _mode = load_activation_anchor(_path, tokenizer)
             adapter_substitute_token_ids[_sub_offset + _i] = _sub
 
-    # Head streams: one stream entry per slot (granite_switch.streams). A head
+    # Head slots: one slot entry per slot (granite_switch.slots). A head
     # slot's type is its manifest ``kind``; its label words become the output
     # token ids, ``layer`` its read layer. Every head type goes through the
     # same code; the type itself checks its settings when the model is built.
     if any(m.get("kind", "lora") != "lora" for m in head_meta.values()):
-        streams = []
+        slots = []
         head_rows: dict[str, int] = {}
-        print("\nHead streams:")
+        print("\nHead slots:")
         for name in adapter_names:
             meta = head_meta.get(name, {})
             kind = meta.get("kind", "lora")
             if kind == "lora":
-                streams.append({"type": "lora"})
+                slots.append({"type": "lora"})
                 continue
             output = dict(meta.get("output") or {})
             labels = meta.get("labels")
@@ -1475,7 +1475,7 @@ def build():
             }
             if meta.get("settings"):
                 entry["settings"] = dict(meta["settings"])
-            streams.append(entry)
+            slots.append(entry)
             where = (
                 "final norm"
                 if entry["read_layer"] is None
@@ -1485,7 +1485,7 @@ def build():
                 f"  {name} ({kind}) → {output['mode']} over token ids "
                 f"{output['token_ids']} @ {where}"
             )
-        optional_kwargs["streams"] = streams
+        optional_kwargs["slots"] = slots
 
     model = GraniteSwitchComposer.from_base_and_adapters(
         base_model_name_or_path=base_model_local_path,

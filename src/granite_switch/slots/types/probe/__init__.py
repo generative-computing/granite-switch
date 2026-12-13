@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The activation probe: a linear head per slot, ``scores = W @ h + b``.
 
-The first head type on the stream API. Its modules live with it (``hf_head``,
+The first head type on the slot API. Its modules live with it (``hf_head``,
 ``vllm_head``), and a probe checkpoint keeps its weight names
 (``model.probe_head.weight`` / ``.bias``) and its numbers.
 
@@ -36,8 +36,8 @@ class ProbeType(HeadType):
     @staticmethod
     def _shape(specs, config):
         rows = 1 + max(s.head_row for s in specs)
-        if config.streams is None:
-            # A pre-streams checkpoint's bank has a row per slot, probe or not.
+        if config.slots is None:
+            # A legacy checkpoint's bank has a row per slot, probe or not.
             rows = config.num_adapters
         width = max(s.num_outputs for s in specs)
         return config.hidden_size, rows, width

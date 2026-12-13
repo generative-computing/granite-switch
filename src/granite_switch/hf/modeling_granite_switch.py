@@ -28,9 +28,9 @@ from transformers.models.granitemoehybrid.modeling_granitemoehybrid import (
 from transformers.utils import logging
 
 from granite_switch.config import GraniteSwitchConfig
-from granite_switch.streams import routing as stream_routing
-from granite_switch.streams.checkpoint import check_hf_head_loading
-from granite_switch.streams.outputs import apply_head_scores, fit_head_scores
+from granite_switch.slots import routing as slot_routing
+from granite_switch.slots.checkpoint import check_hf_head_loading
+from granite_switch.slots.outputs import apply_head_scores, fit_head_scores
 
 from .core.lora import (
     GraniteLoRAEmbeddedAttention,
@@ -421,25 +421,25 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
             self.switch = None
             self.adapter_token_ids = None
 
-        # Head streams (granite_switch.streams): one module per head type, each
+        # Head slots (granite_switch.slots): one module per head type, each
         # holding every slot of that type. A head slot shares the adapter
         # index/token machinery; the switch's split_indices() routes its
-        # positions out of the LoRA stream (so LoRA no-ops there) and into the
-        # head stream. Each head reads its slot's layer (the final post-norm
-        # state by default) at the slot's marker.
-        heads = stream_routing.build_head_modules(config, "hf")
+        # positions away from the LoRA path (so LoRA no-ops there) and to its
+        # head. Each head reads its slot's layer (the final post-norm state by
+        # default) at the slot's marker.
+        heads = slot_routing.build_head_modules(config, "hf")
         self._head_types = list(heads)
         self._head_min_widths = {
             name: max(s.num_outputs for s in specs)
-            for name, specs in stream_routing.head_specs(config).items()
+            for name, specs in slot_routing.head_specs(config).items()
         }
         # Read from the config once: the score-row width, and per read layer
         # (None = final) the head types that read it, with their modules'
         # attributes.
-        self._head_width = stream_routing.max_head_outputs(config)
+        self._head_width = slot_routing.max_head_outputs(config)
         self._head_reads = {
-            layer: [(name, stream_routing.module_attr(name)) for name in types]
-            for layer, types in stream_routing.read_groups(config).items()
+            layer: [(name, slot_routing.module_attr(name)) for name in types]
+            for layer, types in slot_routing.read_groups(config).items()
         }
 
         # Decoder layers
@@ -475,9 +475,9 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
             self.rotary_emb = None
 
         self.gradient_checkpointing = False
-        self._stream_tables = {}
+        self._slot_tables = {}
         self._last_head_scores = None
-        stream_routing.attach_head_modules(self, heads)
+        slot_routing.attach_head_modules(self, heads)
 
         # Initialize weights
         self.post_init()
@@ -489,16 +489,16 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
             for layer in self.layers:
                 nn.init.zeros_(layer.cross_stream.base_layer.weight)
 
-    def _stream_table(self, build, device, *args):
+    def _slot_table(self, build, device, *args):
         """``build(config, *args)`` on ``device``, cached: a routing table.
 
-        ``build`` is a :mod:`granite_switch.streams.routing` function returning
+        ``build`` is a :mod:`granite_switch.slots.routing` function returning
         a tensor, a dict of tensors, or a list of ids. The table is built
         on first use rather than in ``__init__`` (from_pretrained builds the
         model on the meta device), and kept off the state dict: an old
         checkpoint has no such tensor to load.
         """
-        cache = self.__dict__.setdefault("_stream_tables", {})
+        cache = self.__dict__.setdefault("_slot_tables", {})
         key = (build.__name__, args, device)
         if key not in cache:
             table = build(self.config, *args)
@@ -512,7 +512,7 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
         return cache[key]
 
     def _locate_head_markers(self, input_ids, head_indices):
-        """``(rows, pos, slots)`` of this forward's head-stream markers, or None.
+        """``(rows, pos, slots)`` of this forward's head-slot markers, or None.
 
         A head slot fires at its control token and writes its output into that
         position's logits. Placing the marker last is the caller's job (the chat
@@ -524,11 +524,11 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
         if input_ids is None:
             if bool((head_indices > 0).any()):
                 raise RuntimeError(
-                    "Head-stream requests need input_ids, not inputs_embeds."
+                    "Head-slot requests need input_ids, not inputs_embeds."
                 )
             return None
-        marker_ids = self._stream_table(
-            stream_routing.head_control_token_ids, input_ids.device
+        marker_ids = self._slot_table(
+            slot_routing.head_control_token_ids, input_ids.device
         )
         rows, pos = torch.isin(input_ids, marker_ids).nonzero(as_tuple=True)
         if rows.numel() == 0:
@@ -547,14 +547,14 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
             return
         rows, pos, slots = markers
         for name, attr in reads:
-            type_slots = self._stream_table(
-                stream_routing.read_slots, slots.device, layer, name
+            type_slots = self._slot_table(
+                slot_routing.read_slots, slots.device, layer, name
             )
             sel = torch.isin(slots, type_slots)
             if not bool(sel.any()):
                 continue
             idx = sel.nonzero(as_tuple=True)[0]
-            lut = self._stream_table(stream_routing.row_lut, slots.device, name)
+            lut = self._slot_table(slot_routing.row_lut, slots.device, name)
             out = getattr(self, attr)(hidden[rows[idx], pos[idx]], lut[slots[idx]])
             scores[idx] = fit_head_scores(
                 out, idx.shape[0], self._head_min_widths[name], scores, name
@@ -686,15 +686,15 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
                 device=device,
             )
 
-        # Split the single adapter_indices stream into a LoRA stream and
-        # a head stream. Head positions are zeroed in lora_indices
-        # (so the LoRA path no-ops there).
+        # Split adapter_indices into LoRA indices and head indices. Head
+        # positions are zeroed in lora_indices (so the LoRA path no-ops
+        # there).
         if self.switch is not None:
             lora_indices, head_indices = self.switch.split_indices(adapter_indices)
             # The LoRA layers index their tensors by row, not by slot: a
-            # streams checkpoint keeps rows for adapter slots only.
-            lora_rows = self._stream_table(
-                stream_routing.lora_row_lut, lora_indices.device
+            # checkpoint with slot entries keeps rows for adapter slots only.
+            lora_rows = self._slot_table(
+                slot_routing.lora_row_lut, lora_indices.device
             )[lora_indices]
         else:
             lora_indices = adapter_indices
@@ -709,8 +709,8 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
         inputs_embeds = inputs_embeds * self.embedding_multiplier
 
         # Expose adapter_indices for tests and debugging. _last_adapter_indices is
-        # the full stream (adapters + heads); _last_lora_indices is what the
-        # decoder routes on; _last_head_indices is the head-only stream the
+        # the full index (adapters + heads); _last_lora_indices is what the
+        # decoder routes on; _last_head_indices is the head-only index the
         # heads read.
         self._last_adapter_indices = adapter_indices
         self._last_lora_indices = lora_indices
@@ -734,7 +734,7 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
         all_hidden_states = () if output_hidden_states else None
         all_self_attns = () if output_attentions else None
 
-        # Resolve head-stream markers before the decoder runs, so each read layer
+        # Resolve head-slot markers before the decoder runs, so each read layer
         # scores only its marker rows as it produces them.
         markers = self._locate_head_markers(input_ids, head_indices)
         self._last_head_scores = None
@@ -912,7 +912,7 @@ class GraniteSwitchForCausalLM(GraniteSwitchPreTrainedModel, GenerationMixin):
         logits = self.lm_head(hidden_states[:, slice_indices, :])
         logits = logits / self.config.logits_scaling
 
-        # Head-stream exit: each head marker's row takes the head's scores
+        # Head-slot exit: each head marker's row takes the head's scores
         # (select: they replace the row; merge: they are added to it).
         logits = self._apply_head_scores(logits)
 
@@ -936,8 +936,8 @@ class GraniteSwitchForCausalLM(GraniteSwitchPreTrainedModel, GenerationMixin):
     def _apply_head_scores(self, logits: torch.Tensor) -> torch.Tensor:
         """Write each head marker's scores into its logits row.
 
-        The output mode and token ids come from the slot's stream entry
-        (``config.streams``); see :mod:`granite_switch.streams.outputs`.
+        The output mode and token ids come from the slot's entry
+        (``config.slots``); see :mod:`granite_switch.slots.outputs`.
         """
         pending = getattr(self.model, "_last_head_scores", None)
         if pending is None:
@@ -958,7 +958,7 @@ class GraniteSwitchForCausalLM(GraniteSwitchPreTrainedModel, GenerationMixin):
             )
         flat = logits.view(-1, logits.shape[-1])
         index = rows * logits.shape[1] + cols
-        tables = self.model._stream_table(stream_routing.head_outputs, logits.device)
+        tables = self.model._slot_table(slot_routing.head_outputs, logits.device)
         flat[index] = apply_head_scores(
             flat[index], slots.to(torch.long), scores, tables
         )

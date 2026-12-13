@@ -11,7 +11,7 @@ from collections import defaultdict
 
 import torch
 
-from granite_switch.streams import routing as stream_routing
+from granite_switch.slots import routing as slot_routing
 
 from .arch import ArchDescriptor
 
@@ -86,10 +86,10 @@ def validate_cross_stream_population(model):
         # lora_B is the gate: lora_A is kaiming-initialized even for unpopulated
         # slots in a freshly built model, but lora_B decides whether the branch
         # contributes anything.
-        # The tensor's rows are LoRA rows, not slots: a streams checkpoint
-        # keeps one per adapter slot, in row order (a pre-streams one has a row
+        # The tensor's rows are LoRA rows, not slots: a checkpoint with slot
+        # entries keeps one per adapter slot, in row order (a legacy one has a row
         # per slot, and a head slot's row never receives weights).
-        for row, slot in enumerate(stream_routing.lora_rows(model.config)):
+        for row, slot in enumerate(slot_routing.lora_rows(model.config)):
             if model.config.adapter_kinds[slot - 1] != "lora":
                 continue
             if bool(torch.all(param[row] == 0)):
@@ -149,7 +149,7 @@ def validate_all_parameters(
     # not use stays zero, so they are not base weights to validate here.
     config = getattr(model, "config", None)
     head_prefixes = (
-        stream_routing.head_param_prefixes(config) if config is not None else ()
+        slot_routing.head_param_prefixes(config) if config is not None else ()
     )
     for name, param in model.named_parameters():
         # Skip config buffers and head banks

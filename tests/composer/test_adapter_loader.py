@@ -577,7 +577,7 @@ class TestManifestProbeMetadata:
         # The adapter tuples are unchanged (still 4-wide).
         assert {(n) for _, n, _, _ in found} == {"rag", "hallucination"}
         # Only the probe entry appears in the metadata dict, with every head
-        # stream key (unset ones as None).
+        # slot's key (unset ones as None).
         assert head_meta == {
             "hallucination": {
                 "kind": "probe",

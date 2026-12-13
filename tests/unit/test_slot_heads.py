@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Head modules without a model (``granite_switch.streams``).
+"""Head modules without a model (``granite_switch.slots``).
 
 CPU, configs and bare modules only. Covers:
 
-* the routing tables both models build from the stream entries;
+* the routing tables both models build from the slot entries;
 * one module per head type and backend, attached to the model;
 * the probe type: its settings check, its bank, and loading a slot's weights;
 * the probe's HF module (its vLLM module needs CUDA: ``tests/vllm/``);
@@ -14,19 +14,19 @@ import pytest
 import torch
 from torch import nn
 
-from granite_switch.streams import (
+from granite_switch.slots import (
     HeadType,
     get_head_type,
     register_head_type,
     registry,
     routing,
-    stream_specs,
+    slot_specs,
 )
-from granite_switch.streams.checkpoint import HeadWeightLoader, check_hf_head_loading
-from granite_switch.streams.types.probe import hf_head, vllm_head
-from tests.shared.stream_plugins.buffered_head import BufferedHeadType
-from tests.shared.stream_plugins.mlp_head import MLPHeads
-from tests.unit.test_stream_entries import HIDDEN, LABELS, _config, _probe
+from granite_switch.slots.checkpoint import HeadWeightLoader, check_hf_head_loading
+from granite_switch.slots.types.probe import hf_head, vllm_head
+from tests.shared.slot_plugins.buffered_head import BufferedHeadType
+from tests.shared.slot_plugins.mlp_head import MLPHeads
+from tests.unit.test_slot_entries import HIDDEN, LABELS, _config, _probe
 
 
 def _mixed():
@@ -92,10 +92,10 @@ class TestRoutingTables:
     def test_checkpoint_names(self):
         config = _mixed()
         assert routing.module_attr("probe") == "probe_head"  # pinned by the type
-        assert routing.module_attr("mlp_head") == "stream_mlp_head"
+        assert routing.module_attr("mlp_head") == "head_mlp_head"
         assert routing.head_param_prefixes(config) == (
             "model.probe_head.",
-            "model.stream_mlp_head.",
+            "model.head_mlp_head.",
         )
         assert routing.head_control_token_ids(config) == [251, 253, 254]
 
@@ -116,7 +116,7 @@ class TestHeadModules:
         assert isinstance(hf["mlp_head"], MLPHeads)
         assert isinstance(vllm["mlp_head"], MLPHeads)
 
-    def test_a_pre_streams_probe_bank_keeps_a_row_per_slot(self):
+    def test_a_legacy_probe_bank_keeps_a_row_per_slot(self):
         legacy = _config(
             None, adapter_kinds=["probe", "lora"], probe_label_token_ids=[LABELS, None]
         )
@@ -147,7 +147,7 @@ class TestHeadModules:
         model = nn.Module()
         routing.attach_head_modules(model, modules)
         assert model.probe_head is modules["probe"]
-        assert model.stream_mlp_head is modules["mlp_head"]
+        assert model.head_mlp_head is modules["mlp_head"]
         with pytest.raises(ValueError, match="'probe_head', which is already"):
             routing.attach_head_modules(model, modules)
 
@@ -161,7 +161,7 @@ class TestProbe:
         """The mixed config's probe bank, and its slot-4 probe (row 0, 2 labels)."""
         config = _mixed()
         bank = routing.build_head_modules(config, "hf")["probe"]
-        return bank, stream_specs(config)[3]
+        return bank, slot_specs(config)[3]
 
     def test_a_slots_weights_land_in_its_row(self):
         bank, spec = self._bank_and_spec()
@@ -235,10 +235,10 @@ class TestHeadWeightLoader:
     def test_loads_every_head_tensor_buffers_included(self):
         loader = self._loader()
         assert sorted(loader.tensors) == [
+            "model.head_test_buffered.adapter_token_ids",
+            "model.head_test_buffered.weight",
             "model.probe_head.bias",
             "model.probe_head.weight",
-            "model.stream_test_buffered.adapter_token_ids",
-            "model.stream_test_buffered.weight",
         ]
         values = {key: torch.randn(t.shape) for key, t in loader.tensors.items()}
         for key, value in values.items():
@@ -253,12 +253,12 @@ class TestHeadWeightLoader:
 
     def test_refuses_a_missing_unexpected_or_misshaped_tensor(self):
         loader = self._loader()
-        weight = "model.stream_test_buffered.weight"
+        weight = "model.head_test_buffered.weight"
         loader.load(weight, torch.zeros(loader.tensors[weight].shape))
         with pytest.raises(ValueError, match="Missing head.*adapter_token_ids"):
             loader.finish()
         with pytest.raises(ValueError, match="Unexpected head checkpoint tensor"):
-            loader.load("model.stream_test_buffered.typo", torch.ones(1))
+            loader.load("model.head_test_buffered.typo", torch.ones(1))
         with pytest.raises(ValueError, match=r"has shape \(1,\); expected"):
             loader.load(weight, torch.ones(1))
 

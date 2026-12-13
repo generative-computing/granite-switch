@@ -13,7 +13,7 @@ import torch
 from safetensors import safe_open
 from tqdm import tqdm
 
-from granite_switch.streams import routing as stream_routing
+from granite_switch.slots import routing as slot_routing
 
 from .arch import ArchDescriptor
 
@@ -102,7 +102,7 @@ def transfer_base_weights(
 
     # Record target params (excluding LoRA, buffers and head banks)
     exclude_keywords = arch.lora_keywords + arch.buffer_keywords
-    head_prefixes = stream_routing.head_param_prefixes(switch_config)
+    head_prefixes = slot_routing.head_param_prefixes(switch_config)
     mapping_record["target_params"] = [
         name
         for name in switch_state_dict.keys()
@@ -337,7 +337,7 @@ def _validate_base_transfer(
 
     def _is_switch_owned(name: str) -> bool:
         # Switch-module params/buffers are self-initialized, not base weights;
-        # so are head-stream banks, which compose fills from each head's folder.
+        # so are head-slot banks, which compose fills from each head's folder.
         return (
             name.startswith("switch.")
             or ".switch." in name
@@ -844,11 +844,11 @@ def validate_untied_lm_head_saved(output_path, expected_vocab_size, hidden_size)
 
 
 def transfer_head_weights(head_paths: list[str], slots: list[int], model) -> None:
-    """Load each head slot's trained weights through its stream type.
+    """Load each head slot's trained weights through its slot type.
 
     A head slot's folder ships its type's ``weights_file``. The type's
-    ``load_weights`` checks it against the slot's stream entry and copies it into
-    the slot's ``head_row`` of that type's bank (``granite_switch.streams``). The
+    ``load_weights`` checks it against the slot's entry and copies it into
+    the slot's ``head_row`` of that type's bank (``granite_switch.slots``). The
     composer never needs to know a type's tensor names or shapes.
 
     Args:
@@ -858,10 +858,10 @@ def transfer_head_weights(head_paths: list[str], slots: list[int], model) -> Non
     """
     from safetensors.torch import load_file
 
-    from granite_switch.streams import get_head_type, stream_specs
-    from granite_switch.streams.routing import module_attr
+    from granite_switch.slots import get_head_type, slot_specs
+    from granite_switch.slots.routing import module_attr
 
-    specs = {s.slot: s for s in stream_specs(model.config)}
+    specs = {s.slot: s for s in slot_specs(model.config)}
     if len(head_paths) != len(slots) or len(slots) != len(set(slots)):
         raise ValueError("Each head path must have one distinct slot index.")
     if any(slot not in specs or not specs[slot].is_head for slot in slots):

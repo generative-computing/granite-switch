@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A checkpoint with stream entries, served by a real vLLM engine.
+"""A checkpoint with slot entries, served by a real vLLM engine.
 
-The other engine tests serve probe checkpoints in the pre-streams layout, with
-every head on the base model. This one serves the stream API's layout through
+The other engine tests serve probe checkpoints in the legacy layout, with
+every head on the base model. This one serves the slot API's layout through
 the engine, eager and under FULL CUDA graphs, and on two GPUs:
 
 * compact LoRA rows: the heads take no LoRA rows;
 * read layers: ``tox_l0`` reads decoder layer 0, ``tox`` the final norm;
-* a plugin head type, found only through its ``granite_switch.streams`` entry
+* a plugin head type, found only through its ``granite_switch.slots`` entry
   point, in merge mode: the example ``mlp_head``.
 
 Identity probes expose the state they read: ``tox``'s packed scores must be the
@@ -28,10 +28,10 @@ import pytest
 import torch
 
 pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="vLLM stream serving test requires a GPU"
+    not torch.cuda.is_available(), reason="vLLM slot serving test requires a GPU"
 )
 
-WORKER = os.path.join(os.path.dirname(__file__), "_stream_serving_worker.py")
+WORKER = os.path.join(os.path.dirname(__file__), "_slot_serving_worker.py")
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(WORKER)))
 HEADS = ("tox", "tox_l0", "nudge")
 
@@ -40,14 +40,14 @@ HEADS = ("tox", "tox_l0", "nudge")
 def plugin_site(tmp_path_factory):
     """A dist-info that exposes the example plugin only as an entry point."""
     site = tmp_path_factory.mktemp("plugin_site")
-    info = site / "gs_stream_test_plugins-0.0.0.dist-info"
+    info = site / "gs_slot_test_plugins-0.0.0.dist-info"
     info.mkdir()
     (info / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: gs-stream-test-plugins\nVersion: 0.0.0\n"
+        "Metadata-Version: 2.1\nName: gs-slot-test-plugins\nVersion: 0.0.0\n"
     )
     (info / "entry_points.txt").write_text(
-        "[granite_switch.streams]\n"
-        "mlp_head = tests.shared.stream_plugins.mlp_head:MLPHeadType\n"
+        "[granite_switch.slots]\n"
+        "mlp_head = tests.shared.slot_plugins.mlp_head:MLPHeadType\n"
     )
     return str(site)
 
@@ -89,7 +89,7 @@ def _run(argv, plugin_site, out_path, timeout=1800):
 
 @pytest.fixture(scope="module")
 def composed(tmp_path_factory, plugin_site):
-    out = tmp_path_factory.mktemp("stream_ckpt")
+    out = tmp_path_factory.mktemp("slot_ckpt")
     return _run(["compose", str(out)], plugin_site, str(out / "compose.json"))
 
 
@@ -160,14 +160,14 @@ def _check(served, composed):
 
 
 @pytest.mark.parametrize("mode", ["eager", "full"])
-def test_streams_checkpoint_serves_every_head(composed, plugin_site, tmp_path, mode):
+def test_slots_checkpoint_serves_every_head(composed, plugin_site, tmp_path, mode):
     _check(_serve(composed, plugin_site, tmp_path, mode), composed)
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two GPUs")
 @pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2)], ids=["tp2", "pp2"])
 @pytest.mark.parametrize("mode", ["eager", "full"])
-def test_streams_checkpoint_on_two_gpus(composed, plugin_site, tmp_path, mode, tp, pp):
+def test_slots_checkpoint_on_two_gpus(composed, plugin_site, tmp_path, mode, tp, pp):
     """Heads on two GPUs: every rank holds the head banks, and the scores
     cross pipeline stages, so each run matches the HF reference as one GPU does."""
     _check(_serve(composed, plugin_site, tmp_path, mode, tp=tp, pp=pp), composed)

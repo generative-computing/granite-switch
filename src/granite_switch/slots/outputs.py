@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What a head stream does to its row's logits.
+"""What a head slot does to its row's logits.
 
 Two output modes, applied by the same function on both backends:
 
@@ -53,7 +53,7 @@ def fit_head_scores(
 
 
 def output_tables(specs, num_slots: int) -> dict:
-    """Per 1-based slot (row 0 and non-head slots unused), from the stream specs.
+    """Per 1-based slot (row 0 and non-head slots unused), from the slot specs.
 
     Returns ``{"ids", "cols", "select", "merge", "weight"}``:
 

@@ -36,7 +36,7 @@ from vllm.logger import init_logger
 from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from vllm.model_executor.models.utils import is_pp_missing_parameter
 
-from granite_switch.streams.checkpoint import HeadWeightLoader
+from granite_switch.slots.checkpoint import HeadWeightLoader
 
 from ..core import (
     FusedLoRAKernelMeta,

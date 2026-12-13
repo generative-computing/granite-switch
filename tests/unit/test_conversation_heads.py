@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Head turns: a head asks about the conversation; it is not a turn in it.
 
-A head stream reads the hidden state at its marker, the prompt's last token,
+A head slot reads the hidden state at its marker, the prompt's last token,
 and emits one token. Two things go wrong if ``Conversation`` treats it as an
 ordinary turn:
 

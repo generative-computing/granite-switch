@@ -169,7 +169,7 @@ ANCHOR_MODE_ALORA = "alora"
 ANCHOR_MODE_SR = "sr"
 
 #: Placement mode where the control token is emitted as the very last token,
-#: after the last turn's close: a head stream's marker (manifest ``kind``).
+#: after the last turn's close: a head slot's marker (manifest ``kind``).
 ANCHOR_MODE_HEAD = "head"
 
 #: ALoRA invocation site for an adapter whose ``alora_invocation_tokens`` are the

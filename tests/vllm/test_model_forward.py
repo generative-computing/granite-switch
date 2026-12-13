@@ -69,26 +69,26 @@ class TestKVVisibility:
         _run_inner_class("TestKVVisibility")
 
 
-class TestStreamCompactRows:
+class TestSlotCompactRows:
     def test_suite(self):
-        _run_inner_class("TestStreamCompactRows")
+        _run_inner_class("TestSlotCompactRows")
 
 
-class TestStreamHeadsOnly:
+class TestSlotHeadsOnly:
     def test_suite(self):
-        _run_inner_class("TestStreamHeadsOnly")
+        _run_inner_class("TestSlotHeadsOnly")
 
 
-class TestStreamPluginMerge:
+class TestSlotPluginMerge:
     def test_suite(self):
-        _run_inner_class("TestStreamPluginMerge")
+        _run_inner_class("TestSlotPluginMerge")
 
 
-class TestStreamHeadOutputFit:
+class TestSlotHeadOutputFit:
     def test_suite(self):
-        _run_inner_class("TestStreamHeadOutputFit")
+        _run_inner_class("TestSlotHeadOutputFit")
 
 
-class TestStreamPersistentBuffers:
+class TestSlotPersistentBuffers:
     def test_suite(self):
-        _run_inner_class("TestStreamPersistentBuffers")
+        _run_inner_class("TestSlotPersistentBuffers")

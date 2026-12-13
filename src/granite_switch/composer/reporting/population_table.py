@@ -31,7 +31,7 @@ def generate_adapter_population_table(
         dict with keys ``module_types``, ``adapter_names``, ``entries``,
         ``adapter_ranks``, ``max_rank``.
     """
-    # One column per LoRA row. The tensors hold rows, not slots: a streams
+    # One column per LoRA row. The tensors hold rows, not slots: a slots
     # checkpoint keeps one per adapter slot, so the caller passes the LoRA
     # slots only, in slot (= row) order.
     num_adapters = min(model.config.num_lora_rows, len(adapter_paths))
