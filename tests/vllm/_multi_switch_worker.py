@@ -160,6 +160,9 @@ def _setup(switch_type):
 
     device = torch.device("cuda")
     vllm_config = VllmConfig()
+    # vLLM 0.34 raised CacheConfig's default block size from 16 to 64; this
+    # harness lays out its own KV blocks at BLOCK_SIZE, so pin the config to it.
+    vllm_config.cache_config.block_size = BLOCK_SIZE
     ensure_distributed(vllm_config)
 
     harness = {
