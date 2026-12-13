@@ -108,9 +108,9 @@ A complete example is
 [`tests/shared/slot_plugins/mlp_head.py`](../tests/shared/slot_plugins/mlp_head.py): a small
 two-layer MLP per slot, in `merge` mode.
 
-Type names must be valid identifiers. Module names must also be public (no leading underscore),
-unique across head types, and must not replace a model attribute such as `norm` or `layers`.
-Usually leave `module_name` unset.
+Type names must be valid identifiers, other than `lora`, `alora` and `sr`, which label adapters.
+Module names must also be public (no leading underscore), unique across head types, and must not
+replace a model attribute such as `norm` or `layers`. Usually leave `module_name` unset.
 
 Compose calls `load_weights` under `torch.no_grad()`, so ordinary `copy_` operations on parameters
 are sufficient. Validate the artifact's keys and shapes before copying. Both backend modules must

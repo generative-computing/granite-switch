@@ -79,11 +79,18 @@ class TestRegistry:
         with pytest.raises(ValueError, match="Unknown slot type 'nope'.*'probe'"):
             get_head_type("nope")
 
-    def test_lora_is_not_a_head_type(self):
-        class Bad(HeadType):
-            name = "lora"
+    @pytest.mark.parametrize(
+        "name, match",
+        [
+            ("lora", "built-in adapter type"),
+            ("alora", "adapter technology"),
+            ("sr", "adapter technology"),
+        ],
+    )
+    def test_adapter_labels_are_not_head_types(self, name, match):
+        Bad = type("Bad", (HeadType,), {"name": name})
 
-        with pytest.raises(ValueError, match="built-in adapter type"):
+        with pytest.raises(ValueError, match=match):
             register_head_type(Bad)
 
     def test_a_type_needs_a_name(self):

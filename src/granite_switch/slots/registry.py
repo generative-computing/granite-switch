@@ -134,6 +134,9 @@ def register_head_type(cls: type[HeadType]) -> type[HeadType]:
         raise ValueError(f"Head module_name must be a public identifier; got {attr!r}.")
     if cls.name == "lora":
         raise ValueError("'lora' is the built-in adapter type, not a head type.")
+    if cls.name in ("alora", "sr"):
+        # Compose labels a head slot with its type, next to these adapter labels.
+        raise ValueError(f"{cls.name!r} labels an adapter technology, not a head type.")
     taken = _REGISTRY.get(cls.name)
     if taken is not None and _qualname(taken) != _qualname(cls):
         raise ValueError(

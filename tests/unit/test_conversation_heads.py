@@ -20,12 +20,11 @@ run on CPU against the real chat template (``tests/shared/conversation_stubs``).
 import pytest
 
 from granite_switch import Conversation, KVHistoryPolicy
-from granite_switch.composer.tokenizer_setup import ANCHOR_MODE_HEAD
 from tests.shared.conversation_stubs import StubConfig, make_stub_tokenizer
 
 AL, TOX = "uncertainty", "tox"
 # An aLoRA invoked inside the user message, and a head on the base model.
-ADAPTERS = [(AL, "alora", "<certainty>"), (TOX, ANCHOR_MODE_HEAD, None)]
+ADAPTERS = [(AL, "alora", "<certainty>"), (TOX, "probe", None)]
 PRESERVE = KVHistoryPolicy.PRESERVE_MIXED_HISTORY
 RE_PREFILL = KVHistoryPolicy.RE_PREFILL
 

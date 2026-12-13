@@ -71,7 +71,6 @@ from granite_switch.composer.compose_utils import GraniteSwitchComposer
 from granite_switch.composer.decision_config import resolve_decision_specs
 from granite_switch.composer.reporting import generate_compose_report, write_build_doc
 from granite_switch.composer.tokenizer_setup import (
-    ANCHOR_MODE_HEAD,
     ANCHOR_MODE_SR,
     add_audio_token,
     add_control_tokens,
@@ -103,7 +102,7 @@ def _load_tokenizer(model_name_or_path):
     return AutoTokenizer.from_pretrained(model_name_or_path)
 
 
-def build_control_token_lists(tokenizer, all_discovered, base_reset):
+def build_control_token_lists(tokenizer, all_discovered, base_reset, head_names=()):
     """Add the control tokens and build their index-aligned substitute ids.
 
     Kept as one function because the two lists must agree in length and order:
@@ -115,6 +114,7 @@ def build_control_token_lists(tokenizer, all_discovered, base_reset):
         tokenizer: HuggingFace tokenizer (mutated: control tokens are added).
         all_discovered: ``(adapter_path, adapter_name, technology, source)`` tuples.
         base_reset: Whether to also emit the ``<|base_reset|>`` control token.
+        head_names: The names of the head slots.
 
     Returns:
         ``(adapter_token_ids, special_tokens, adapter_substitute_token_ids)``
@@ -130,6 +130,7 @@ def build_control_token_lists(tokenizer, all_discovered, base_reset):
         _probe_lora_substitute_token_id(tokenizer),
         base_reset=base_reset,
         head_substitute_id=_head_substitute_token_id(tokenizer),
+        head_names=head_names,
     )
     return adapter_token_ids, special_tokens, adapter_substitute_token_ids
 
@@ -1248,21 +1249,25 @@ def build():
     # token lands, and SR has exactly one usable activation point — the anchor at
     # the end of the generation prompt — so a mislabelled SR checkpoint must not
     # be able to fall through to aLoRA or sequence-start placement.
-    # A head slot is labelled here for the same reason: its marker is an
-    # end-locator, which is a placement mode, not a weight format, and the
-    # manifest's ``kind`` decides it. An adapter satisfies at most one test -- an SR
-    # adapter carries ``cross_stream`` weights, a head slot carries a head's
-    # weights instead -- and SR goes first because it is read from the
-    # artifact rather than from a label.
+    # A head slot is labelled with its slot type (the manifest's ``kind``), so
+    # BUILD.md and adapter_index.json show "probe" or a plugin's name. Its
+    # marker goes last whatever the type: the tokenizer setup finds head slots
+    # by name (head_names), not by label. An adapter satisfies at most one
+    # test -- an SR adapter carries ``cross_stream`` weights, a head slot
+    # carries a head's weights instead -- and SR goes first because it is read
+    # from the artifact rather than from a label.
+    head_kinds = {
+        name: meta["kind"]
+        for name, meta in head_meta.items()
+        if meta.get("kind", "lora") != "lora"
+    }
     external_discovered = [
         (
             path,
             name,
             ANCHOR_MODE_SR
             if path and is_shadow_residual_adapter(path)
-            else ANCHOR_MODE_HEAD
-            if head_meta.get(name, {}).get("kind", "lora") != "lora"
-            else tech,
+            else head_kinds.get(name, tech),
             source,
         )
         for path, name, tech, source in discovered_adapters
@@ -1273,9 +1278,7 @@ def build():
     # composed before slot entries. Only the external slots are sorted: the
     # built-ins must follow all of them, because the composer reads the first
     # len(adapter_paths) slots as external and the rest as built-ins.
-    external_discovered.sort(
-        key=lambda t: head_meta.get(t[1], {}).get("kind", "lora") != "lora"
-    )
+    external_discovered.sort(key=lambda t: t[1] in head_kinds)
     built_in_discovered = [
         (None, name, "builtin", None) for name in (args.built_in_adapters or [])
     ]
@@ -1329,7 +1332,9 @@ def build():
         # not evict them from additional_special_tokens.
         special_tokens,
         adapter_substitute_token_ids,
-    ) = build_control_token_lists(tokenizer, all_discovered, args.base_reset_token)
+    ) = build_control_token_lists(
+        tokenizer, all_discovered, args.base_reset_token, head_names=head_kinds
+    )
 
     # Audio cascade: add the <|audio|> marker token before the embedding resize.
     #
@@ -1365,7 +1370,7 @@ def build():
     sr_substitute_token_ids: dict[str, int] = {}
     if normalized_type.startswith("granite"):
         _fmt_name, sr_substitute_token_ids = configure_chat_template(
-            tokenizer, all_discovered
+            tokenizer, all_discovered, head_names=head_kinds
         )
         if audio_enabled:
             # Make the chat template emit <|audio|> for audio content parts so

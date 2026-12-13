@@ -7,6 +7,7 @@ token management and chat template modification.
 
 import os
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 
 import jinja2
@@ -167,10 +168,6 @@ ANCHOR_MODE_ALORA = "alora"
 #: Placement mode where the control token *replaces* a single anchor token at
 #: the end of the generation prompt (Shadow Residual, ``last_context_token``).
 ANCHOR_MODE_SR = "sr"
-
-#: Placement mode where the control token is emitted as the very last token,
-#: after the last turn's close: a head slot's marker (manifest ``kind``).
-ANCHOR_MODE_HEAD = "head"
 
 #: ALoRA invocation site for an adapter whose ``alora_invocation_tokens`` are the
 #: user-turn role header itself (Granite 4.1: ``<|start_of_role|>user<|end_of_role|>``).
@@ -1474,6 +1471,7 @@ def build_substitute_token_ids(
     lora_substitute_id: int,
     base_reset: bool = False,
     head_substitute_id: int | None = None,
+    head_names: Collection[str] = (),
 ) -> list[int]:
     """Build the token-exchange substitute ids, index-aligned with the control tokens.
 
@@ -1487,7 +1485,8 @@ def build_substitute_token_ids(
       * base-reset: ``lora_substitute_id`` as well. The token is placed at a turn
         boundary, where the role-open marker is exactly what the decoder expects
         at that position.
-      * head: ``head_substitute_id``, the base's role-open marker.
+      * head (a slot in ``head_names``): ``head_substitute_id``, the base's
+        role-open marker.
 
     Args:
         discovered_adapters: ``(adapter_path, adapter_name, technology, source)`` tuples.
@@ -1495,18 +1494,19 @@ def build_substitute_token_ids(
         base_reset: When True, prepend the base-reset slot's substitute so the
             list stays aligned with ``add_control_tokens(base_reset=True)``.
         head_substitute_id: The base's role-open marker id.
+        head_names: The names of the head slots.
 
     Returns:
         One substitute id per control token, in the same order.
     """
     substitute_ids = [lora_substitute_id] if base_reset else []
-    for adapter_path, _name, technology, _source in discovered_adapters:
-        if technology == "alora":
-            substitute_ids.append(get_alora_first_invocation_token_id(adapter_path))
-        elif technology == ANCHOR_MODE_HEAD:
+    for adapter_path, name, technology, _source in discovered_adapters:
+        if name in head_names:
             if head_substitute_id is None:
                 raise ValueError("A head slot needs head_substitute_id.")
             substitute_ids.append(head_substitute_id)
+        elif technology == "alora":
+            substitute_ids.append(get_alora_first_invocation_token_id(adapter_path))
         else:
             substitute_ids.append(lora_substitute_id)
     return substitute_ids
@@ -1539,6 +1539,7 @@ def resolve_label_token_ids(tokenizer, label_names: list[str]) -> list[int]:
 def configure_chat_template(
     tokenizer,
     discovered_adapters: list[tuple[str | None, str, str, str | None]],
+    head_names: Collection[str] = (),
 ):
     """Inject adapter control token mappings into a Granite chat template.
 
@@ -1557,6 +1558,8 @@ def configure_chat_template(
       the token replaces the role marker of the LAST rendered user header, the
       same position PEFT / vLLM aLoRA activate at (last occurrence of the
       invocation sequence). See :data:`ALORA_SITE_ROLE_HEADER`.
+    * **Head** slots (``head_names``): the marker is the very last token, after
+      the last turn's close, and the generation prompt is dropped.
 
     ALoRA placement uses a two-pass Jinja2 approach embedded in the template:
 
@@ -1581,6 +1584,8 @@ def configure_chat_template(
     Args:
         tokenizer: HuggingFace tokenizer with a chat_template to modify.
         discovered_adapters: List of ``(adapter_path, adapter_name, technology, source)`` tuples.
+        head_names: The names of the head slots. A head's technology is its
+            slot type, which only labels it.
 
     Returns:
         ``(template_format_name, sr_substitute_token_ids)``.  The second element
@@ -1630,11 +1635,9 @@ def configure_chat_template(
     # still costing compute. Callers therefore classify SR from the checkpoint
     # weights (``is_shadow_residual_adapter``) and pass ``sr`` here, rather than
     # trusting a directory label that no SR training run produces.
-    # A head slot arrives as technology ``head``, like SR arrives as
-    # ``sr``: the caller derives the placement mode (SR from the checkpoint
-    # weights, a head from the manifest's ``kind``) and passes it in the
-    # discovered tuple. ``technology`` is the placement axis this function
-    # dispatches on; a head is a fourth mode alongside lora / alora / sr.
+    # A head slot is named in ``head_names`` (from the manifest's ``kind``),
+    # and its technology is its slot type, which only labels it: its marker
+    # goes last whatever the type, so nothing is resolved from its folder.
     adapter_mapping: dict[str, dict[str, str]] = {}
     sr_anchors: set[str] = set()
     for adapter_info in discovered_adapters:
@@ -1645,7 +1648,11 @@ def configure_chat_template(
             "token": f"<|{adapter_name}|>",
             "type": technology,
         }
-        if technology in (ANCHOR_MODE_ALORA, ANCHOR_MODE_SR) and adapter_path:
+        if (
+            adapter_name not in head_names
+            and technology in (ANCHOR_MODE_ALORA, ANCHOR_MODE_SR)
+            and adapter_path
+        ):
             anchor_text, mode = resolve_activation_anchor(adapter_path, tokenizer)
             if technology == ANCHOR_MODE_SR and mode != ANCHOR_MODE_SR:
                 raise ValueError(
@@ -1717,8 +1724,8 @@ def configure_chat_template(
     mapping_entries = []
     for adapter_name, info in adapter_mapping.items():
         # ``type`` is the placement mode: lora (sequence start) / alora (before
-        # the invocation text) / sr (replaces the generation-prompt anchor) /
-        # head (very last token, after the last turn's close).
+        # the invocation text) / sr (replaces the generation-prompt anchor). A
+        # head slot's ``type`` is its slot type; head_mode below places it.
         if "invocation_text" in info:
             site = (
                 f", 'invocation_site': '{info['invocation_site']}'"
@@ -1735,8 +1742,14 @@ def configure_chat_template(
             mapping_entries.append(
                 f"    '{adapter_name}': {{'token': '{info['token']}', 'type': '{info['type']}'}}"
             )
+    heads = [name for name in adapter_mapping if name in head_names]
     adapter_map_def = (
-        "{%- set adapter_map = {\n" + ",\n".join(mapping_entries) + "\n} %}\n"
+        "{%- set adapter_map = {\n"
+        + ",\n".join(mapping_entries)
+        + "\n} %}\n"
+        + "{%- set head_names = ["
+        + ", ".join(f"'{name}'" for name in heads)
+        + "] %}\n"
     )
 
     adapter_lookup = """{#- Look up adapter token, type, and invocation text from adapter_name -#}
@@ -1758,7 +1771,7 @@ def configure_chat_template(
 {%- endif %}
 {#- A head reads at its marker, so nothing may follow it: drop the
     generation prompt even when the caller asks for one. -#}
-{%- set head_mode = adapter_type == 'head' %}
+{%- set head_mode = adapter_name is defined and adapter_name in head_names %}
 {%- if head_mode %}
 {%- set add_generation_prompt = false %}
 {%- endif %}
@@ -2053,7 +2066,7 @@ def configure_chat_template(
 
     # Head placement: the marker is the very last token, after the last
     # turn's close.
-    if any(i["type"] == ANCHOR_MODE_HEAD for i in adapter_mapping.values()):
+    if heads:
         modified_chat_template += (
             "\n{%- if head_mode %}{{- adapter_token }}{%- endif %}"
         )
@@ -2177,7 +2190,7 @@ def configure_chat_template(
     tokenizer.chat_template = modified_chat_template
     print(f"Chat template configured with {len(adapter_mapping)} adapter mappings:")
     for adapter_name, info in adapter_mapping.items():
-        if info["type"] == ANCHOR_MODE_HEAD:
+        if adapter_name in head_names:
             placement = "after the last turn's close (last token; read point = marker)"
         elif info["type"] == ANCHOR_MODE_SR:
             placement = f"replacing '{sr_site}' in the generation prompt"

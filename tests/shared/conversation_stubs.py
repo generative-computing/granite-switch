@@ -131,9 +131,8 @@ def make_stub_tokenizer(adapters, chatml=False):
 
     Args:
         adapters: list of ``(name, technology, invocation_text)``. ``technology``
-            is ``"alora"``, ``"lora"``, or the head placement
-            (``tokenizer_setup.ANCHOR_MODE_HEAD``); ``invocation_text`` is used
-            for alora only.
+            is ``"alora"``, ``"lora"``, or a head slot's type (e.g. ``"probe"``),
+            which makes it a head slot; ``invocation_text`` is used for alora only.
         chatml: use the ChatML fixture instead of the role-marker one.
     """
     name = "granite_chatml_template.jinja" if chatml else "granite_chat_template.jinja"
@@ -152,8 +151,9 @@ def make_stub_tokenizer(adapters, chatml=False):
 
     invocations = [inv for _n, tech, inv in adapters if tech == "alora"]
     discovered = [(f"/path/{n}", n, tech, None) for n, tech, _inv in adapters]
+    heads = {n for n, tech, _inv in adapters if tech not in ("alora", "lora")}
     with patch(_PATCH_TARGET, side_effect=invocations):
-        configure_chat_template(tokenizer, discovered)
+        configure_chat_template(tokenizer, discovered, head_names=heads)
 
     # Any <|...|> introduced by injection must also tokenize atomically.
     new_specials = sorted(

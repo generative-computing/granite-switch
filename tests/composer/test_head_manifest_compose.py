@@ -225,6 +225,20 @@ def test_template_places_each_head(composed):
     assert ids(adapter_name="lo")[0] == tid["lo"]
 
 
+def test_each_head_is_labelled_with_its_type(composed):
+    """BUILD.md, adapter_index.json and the template map name each head's type."""
+    out, _stdout, _tok = composed
+    from transformers import AutoTokenizer
+
+    index = json.loads((out / "adapter_index.json").read_text())
+    assert [a["technology"] for a in index["adapters"]] == ["lora", "probe", "mlp_head"]
+    build = (out / "BUILD.md").read_text()
+    assert "| tox | probe |" in build
+    assert "| nudge | mlp_head |" in build
+    template = AutoTokenizer.from_pretrained(str(out)).chat_template
+    assert "'tox': {'token': '<|tox|>', 'type': 'probe'}" in template
+
+
 def test_built_in_adapters_take_the_slots_after_the_heads(composed_with_built_in):
     """A built-in (empty) adapter composes next to a head, in the last slot.
 

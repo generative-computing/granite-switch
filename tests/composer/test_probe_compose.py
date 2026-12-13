@@ -395,15 +395,14 @@ def test_probe_drops_generation_prompt(base, source):
     template forces it off instead of relying on the caller.
     """
     from granite_switch.composer.tokenizer_setup import (
-        ANCHOR_MODE_HEAD,
         add_control_tokens,
         configure_chat_template,
     )
 
     tokenizer = _tokenizer(source, base)
-    discovered = [(None, "safety", ANCHOR_MODE_HEAD, None)]
+    discovered = [(None, "safety", "probe", None)]
     add_control_tokens(tokenizer, discovered)
-    configure_chat_template(tokenizer, discovered)
+    configure_chat_template(tokenizer, discovered, head_names={"safety"})
     messages = [{"role": "user", "content": "Is this text safe?"}]
 
     def render(gen, **kwargs):
@@ -431,15 +430,14 @@ def test_probe_marker_is_last_token(base, source):
     generation prompt, so the decoder sees exactly the base transcript.
     """
     from granite_switch.composer.tokenizer_setup import (
-        ANCHOR_MODE_HEAD,
         add_control_tokens,
         configure_chat_template,
     )
 
     tokenizer = _tokenizer(source, base)
-    discovered = [(None, "safety", ANCHOR_MODE_HEAD, None)]
+    discovered = [(None, "safety", "probe", None)]
     (control_id,), _ = add_control_tokens(tokenizer, discovered)
-    configure_chat_template(tokenizer, discovered)
+    configure_chat_template(tokenizer, discovered, head_names={"safety"})
     messages = [
         {"role": "user", "content": "Is this text safe?"},
         {"role": "assistant", "content": "It looks fine."},
@@ -472,12 +470,11 @@ def test_probe_substitute_is_the_bases_role_open_marker(base, role_open, source)
     from granite_switch.composer.compose_granite_switch import (
         build_control_token_lists,
     )
-    from granite_switch.composer.tokenizer_setup import ANCHOR_MODE_HEAD
 
     tokenizer = _tokenizer(source, base)
-    discovered = [(None, "safety", ANCHOR_MODE_HEAD, None)]
+    discovered = [(None, "safety", "probe", None)]
     _, _, substitutes = build_control_token_lists(
-        tokenizer, discovered, base_reset=False
+        tokenizer, discovered, base_reset=False, head_names={"safety"}
     )
 
     assert substitutes == [tokenizer.convert_tokens_to_ids(role_open)]
