@@ -11,7 +11,7 @@ license = "Apache-2.0"
 requires-python = ">=3.11,<3.14"
 dependencies = [
     "torch>=2.11.0",
-    "transformers>=5.16,<=5.17.0",
+    "transformers>=5.16,<=5.18.0",
     "jinja2>=3.1",
 ]
 
@@ -21,14 +21,14 @@ Documentation = "https://github.com/generative-computing/granite-switch/tree/mai
 
 [project.optional-dependencies]
 hf = ["accelerate>=0.20.0"]
-# Every line from 0.26 through 0.32 is supported by one tree; the backend uses
+# Every line from 0.26 through 0.35 is supported by one tree; the backend uses
 # capability checks rather than version comparisons where the two differ. Prefer
 # probing an API's SHAPE over its mere existence: 0.31 reintroduced the
 # multimodal `_call_hf_processor` hook that 0.29 had deleted, but with a
 # different signature, so `hasattr` alone reads 0.26-0.28 and 0.31+ as the same
 # thing (see src/granite_switch/vllm/audio/processor.py).
 # Pin a specific line with the per-line dependency groups below.
-vllm = ["vllm>=0.26.0,<0.33.0"]
+vllm = ["vllm>=0.26.0,<0.36.0"]
 compose = ["huggingface_hub", "pyyaml", "tqdm", "safetensors"]
 build = ["huggingface_hub", "pyyaml", "tqdm", "safetensors"]  # Backward compatibility alias for compose
 # Audio (ASR) decode + resample. Reuse vLLM's own audio deps (unversioned, so it
@@ -70,7 +70,7 @@ markers = [
 [dependency-groups]
 # TWO LINES ARE DECLARED AND THEY ARE THE TWO CI LEGS: `dev` pins the floor and
 # `dev-latest` the ceiling, which is what /opt/gsw/derive_legs.py reads out of
-# the tested commit. The `vllm` extra above claims the whole 0.26-0.32 range; the
+# the tested commit. The `vllm` extra above claims the whole 0.26-0.35 range; the
 # two bounds are where a break actually lands, since a deleted API shows up at
 # the ceiling and an API that does not exist yet shows up at the floor.
 #
@@ -93,23 +93,26 @@ markers = [
 # `uv sync` resolves through `default-groups` below.
 vllm26     = ["vllm>=0.26.0,<0.27.0"]
 vllm32     = ["vllm>=0.32.0,<0.33.0"]
+vllm33     = ["vllm>=0.33.0,<0.34.0"]
+vllm34     = ["vllm>=0.34.0,<0.35.0"]
+vllm35     = ["vllm>=0.35.0,<0.36.0"]
 # `audio` is included so the audio tests can actually run: the ASR path needs
 # vLLM's audio deps (av/soundfile/resampy) at runtime, and no group pulled them
 # in before (integration tests failed with ModuleNotFoundError on a synced pod).
 dev        = ["pytest", "pytest-cov", { include-group = "vllm26" }, "granite-switch[hf,compose,audio]"]
 # The ceiling's dev flavour, and the GPU workflow's upper leg. There is no
-# `dev-vllm32` in between: a version-named group whose only consumer was this
+# `dev-vllmNN` in between: a version-named group whose only consumer was this
 # alias made the ceiling a two-step indirection, where repointing one of the two
 # and not the other is a silent misconfiguration rather than an error. So the
 # only version-named groups left are the two the docs hand to a reader who wants
 # one line pinned (README.md, CONTRIBUTING.md), and `dev` / `dev-latest` are the
-# only names CI resolves. Now on 0.32, the true ceiling of the `vllm` extra's
-# range -- which is also the only state that may merge, since CI's upper leg
-# comes from this group and anything lower would leave the top supported line
-# untested (`plumb_pyproject.py --check --final` enforces exactly that). During
-# the upgrade it was pointed at each added line in turn, one commit each, to
-# collect that line's own GPU evidence at its own sha.
-dev-latest = ["pytest", "pytest-cov", { include-group = "vllm32" }, "granite-switch[hf,compose,audio]"]
+# only names CI resolves. Currently the 0.33 line. Only the true ceiling of the
+# `vllm` extra's range may merge, since CI's upper leg comes from this group and
+# anything lower would leave the top supported line untested
+# (`plumb_pyproject.py --check --final` enforces exactly that). During an upgrade
+# it is pointed at each added line in turn, one commit each, to collect that
+# line's own GPU evidence at its own sha.
+dev-latest = ["pytest", "pytest-cov", { include-group = "vllm33" }, "granite-switch[hf,compose,audio]"]
 test       = ["pytest", "pytest-cov", "bitsandbytes", "optimum-quanto", { include-group = "dev" }]
 
 [tool.uv]
@@ -118,13 +121,15 @@ default-groups = ["vllm26"]
 # skill (generative-computing/granite-switch-internal). Edit by hand only
 # if you also regenerate the whole table -- see the growth note below.
 # Only the per-line GROUPS are mutually exclusive. The `vllm` extra spans
-# 0.26-0.32, so it overlaps every group and conflicts with none of them --
+# 0.26-0.35, so it overlaps every group and conflicts with none of them --
 # an extra pinned to one line while default-groups named another is what made
 # `uv sync` unsatisfiable once before.
 # Below: every pair of groups that would pull two different vLLM lines into one
-# venv. 2 lines are declared (0.26 / 0.32), each with a bare and a
-# dev flavour, so the 1 cross-line pair gives 4 entries.
-# `test` is absent deliberately: it reaches the floor through
+# venv. 5 lines are declared (0.26 / 0.32 / 0.33 / 0.34 / 0.35), each with a bare and a
+# dev flavour, so the 10 cross-line pairs gives 19 entries.
+# The two dev flavours are `dev` (the floor) and `dev-latest` (the
+# ceiling); uv matches group names literally, so each needs its own
+# entries. `test` is absent deliberately: it reaches the floor through
 # `include-group = "dev"` and uv derives that transitively.
 #
 # Only the floor and the ceiling are declared in a merged tree. An upgrade
@@ -136,9 +141,33 @@ default-groups = ["vllm26"]
 conflicts = [
     # 0.26 vs 0.32
     [{ group = "vllm26" },     { group = "vllm32" }],
-    [{ group = "vllm26" },     { group = "dev-latest" }],
     [{ group = "dev" },        { group = "vllm32" }],
+    # 0.26 vs 0.33
+    [{ group = "vllm26" },     { group = "vllm33" }],
+    [{ group = "vllm26" },     { group = "dev-latest" }],
+    [{ group = "dev" },        { group = "vllm33" }],
     [{ group = "dev" },        { group = "dev-latest" }],
+    # 0.26 vs 0.34
+    [{ group = "vllm26" },     { group = "vllm34" }],
+    [{ group = "dev" },        { group = "vllm34" }],
+    # 0.26 vs 0.35
+    [{ group = "vllm26" },     { group = "vllm35" }],
+    [{ group = "dev" },        { group = "vllm35" }],
+    # 0.32 vs 0.33
+    [{ group = "vllm32" },     { group = "vllm33" }],
+    [{ group = "vllm32" },     { group = "dev-latest" }],
+    # 0.32 vs 0.34
+    [{ group = "vllm32" },     { group = "vllm34" }],
+    # 0.32 vs 0.35
+    [{ group = "vllm32" },     { group = "vllm35" }],
+    # 0.33 vs 0.34
+    [{ group = "vllm33" },     { group = "vllm34" }],
+    [{ group = "dev-latest" }, { group = "vllm34" }],
+    # 0.33 vs 0.35
+    [{ group = "vllm33" },     { group = "vllm35" }],
+    [{ group = "dev-latest" }, { group = "vllm35" }],
+    # 0.34 vs 0.35
+    [{ group = "vllm34" },     { group = "vllm35" }],
 ]
 
 [tool.coverage.run]

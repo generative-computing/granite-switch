@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **vLLM 0.33, 0.34 and 0.35 support.** The `vllm` extra now accepts vLLM 0.26 through 0.35.
+- **`/v1/systemone` structured decisions on vLLM 0.33-0.35.** vLLM 0.33 moved the
+  structured-decisions modules to `vllm.entrypoints.openai.decisions`; the decision strategy
+  now registers from either package, so decision adapters are served on every line from 0.32.
+
 ## 0.1.2 (2026-12)
 
 ### New

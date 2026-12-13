@@ -27,11 +27,11 @@ checkpoint at any `--asr-model` your installed transformers supports (for exampl
 
 ```bash
 # Serving an audio-enabled checkpoint
-uv sync --extra vllm --extra audio     # any vLLM 0.26.x - 0.32.x
+uv sync --extra vllm --extra audio     # any vLLM 0.26.x - 0.35.x
 
 # Development / running the test suite (the dev groups include audio already)
 uv sync --group dev                    # vLLM 0.26.x, the supported floor
-uv sync --group dev-latest             # vLLM 0.32.x, the supported ceiling
+uv sync --group dev-latest             # vLLM 0.35.x, the supported ceiling
 ```
 
 Those two groups are the only ones declared, and they are also the two legs CI
