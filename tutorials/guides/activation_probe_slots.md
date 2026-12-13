@@ -269,8 +269,7 @@ python -m vllm.entrypoints.openai.api_server \
 Fire a probe by placing its control token at the very end of the prompt, after the last turn's
 close — one token per slot, `<|safety|>` for the `safety` slot, `<|faithfulness|>` for the other. The
 verdict is read at the control token, so leave out the generation prompt. The completion is the
-emitted label word. (A probe on a LoRA or aLoRA adapter also needs that adapter's own token in the
-prompt; let the chat template place both, below.)
+emitted label word.
 
 ```bash
 curl http://localhost:8000/v1/completions \
