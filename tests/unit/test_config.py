@@ -277,7 +277,7 @@ class TestNoSharedMLP:
 
 
 # ════════════════════════════════════════════════════════════════════
-# N. probe_read_layers
+# N. Legacy probe fields (a checkpoint without slot entries)
 # ════════════════════════════════════════════════════════════════════
 
 
@@ -336,3 +336,43 @@ class TestProbeReadLayers:
 
     def test_dual_stream_with_final_layer_is_accepted(self):
         GraniteSwitchConfig(**_probe_kwargs(dual_stream=True, cross_stream_rank=8))
+
+
+class TestLegacyKindsAndLabels:
+    """A checkpoint without slot entries: its kinds and probe labels are checked."""
+
+    def test_valid_fields_are_kept(self):
+        cfg = GraniteSwitchConfig(**_probe_kwargs())
+        assert cfg.slots is None
+        assert cfg.adapter_kinds == ["lora", "probe"]
+        assert cfg.probe_label_token_ids == [None, [100, 200]]
+
+    def test_adapters_only_needs_no_probe_fields(self):
+        cfg = GraniteSwitchConfig(**_valid_kwargs())
+        assert cfg.adapter_kinds == ["lora", "lora"]
+        assert cfg.probe_label_token_ids is None
+
+    @pytest.mark.parametrize(
+        "overrides, match",
+        [
+            ({"adapter_kinds": ["lora"]}, r"adapter_kinds length \(1\)"),
+            ({"adapter_kinds": ["lora", "nope"]}, "invalid entries"),
+            ({"adapter_kinds": ["lora", 1]}, "invalid entries"),
+            ({"probe_label_token_ids": None}, "probe_label_token_ids is unset"),
+            ({"probe_label_token_ids": [[100, 200]]}, "probe_label_token_ids length"),
+            ({"probe_label_token_ids": [None, []]}, "probe slot 1 must declare"),
+            ({"probe_label_token_ids": [None, [100, -1]]}, r"must all be >= 0"),
+            ({"probe_label_token_ids": [[7], [100, 200]]}, "non-probe slot 0"),
+        ],
+    )
+    def test_bad_fields_raise(self, overrides, match):
+        with pytest.raises(ValueError, match=match):
+            GraniteSwitchConfig(**_probe_kwargs(**overrides))
+
+    def test_fields_survive_a_round_trip(self):
+        cfg = GraniteSwitchConfig(**_probe_kwargs(probe_read_layers=[None, 2]))
+        restored = GraniteSwitchConfig.from_dict(cfg.to_dict())
+        assert restored.slots is None
+        assert restored.adapter_kinds == cfg.adapter_kinds
+        assert restored.probe_label_token_ids == cfg.probe_label_token_ids
+        assert restored.probe_read_layers == cfg.probe_read_layers

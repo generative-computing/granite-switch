@@ -329,6 +329,16 @@ class TestSlotEntries:
         assert config.probe_read_layers == [None, 1]
         assert slot_routing.head_control_token_ids(config) == [251]
 
+    def test_the_slots_replace_stale_probe_fields(self):
+        """The entries are what the model reads: older copies are rewritten."""
+        config = _config(
+            [{"type": "lora"}, _probe(0, read_layer=1)],
+            probe_label_token_ids=[[7], [8]],
+            probe_read_layers=[0, 0],
+        )
+        assert config.probe_label_token_ids == [None, LABELS]
+        assert config.probe_read_layers == [None, 1]
+
     def test_adapter_kinds_must_agree_with_the_slots(self):
         with pytest.raises(ValueError, match="disagree with the slot entries"):
             _config([{"type": "lora"}, _probe(0)], adapter_kinds=["lora", "lora"])

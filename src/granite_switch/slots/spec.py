@@ -19,15 +19,15 @@ it may come from a newer Granite Switch, and running the slot without it would
 quietly compute something else.
 
 A checkpoint composed before slot entries has no ``slots`` field. Its entries are
-rebuilt from the probe fields it does carry (``adapter_kinds``,
-``probe_label_token_ids``, ``probe_read_layers``) with the head row equal to
-the slot position, the layout those checkpoints were written in, so they load
+rebuilt from the fields it does carry (:mod:`.legacy`), with the head row equal
+to the slot position, the layout those checkpoints were written in, so they load
 unchanged.
 """
 
 import math
 from dataclasses import dataclass, field
 
+from .legacy import legacy_entries
 from .outputs import OUTPUT_MODES
 
 #: The built-in adapter type: the decoder layers' LoRA banks, no head module.
@@ -68,28 +68,6 @@ class SlotSpec:
     @property
     def num_outputs(self) -> int:
         return len(self.token_ids)
-
-
-def _legacy_entries(config) -> list[dict]:
-    """Slot entries for a checkpoint composed before ``slots`` existed."""
-    kinds = config.adapter_kinds
-    labels = config.probe_label_token_ids or [None] * len(kinds)
-    layers = config.probe_read_layers or [None] * len(kinds)
-    entries = []
-    for slot, kind in enumerate(kinds):
-        if kind == LORA:
-            entries.append({"type": LORA})
-        else:
-            entries.append(
-                {
-                    "type": kind,
-                    "read_layer": layers[slot],
-                    # The legacy probe bank had one row per slot.
-                    "head_row": slot,
-                    "output": {"mode": "select", "token_ids": list(labels[slot])},
-                }
-            )
-    return entries
 
 
 def parse_entries(entries: list[dict], num_adapters: int) -> list[SlotSpec]:
@@ -232,7 +210,7 @@ def slot_specs(config) -> list[SlotSpec]:
     Parsed on each call (a handful of entries, read at load time only). The
     records are not cached on the config, so they are never saved with it.
     """
-    entries = config.slots if config.slots is not None else _legacy_entries(config)
+    entries = config.slots if config.slots is not None else legacy_entries(config)
     specs = parse_entries(entries, config.num_adapters)
     check_rows(specs)
     check_read_layers(specs, config)

@@ -26,7 +26,8 @@ granite-switch/
 │       │
 │       ├── slots/                       # Slot API: what each slot runs (adapter or head slot)
 │       │   ├── __init__.py              # HeadType, register_head_type, slot_specs
-│       │   ├── spec.py                  # Slot entries: parsing, refusals, legacy rebuild
+│       │   ├── spec.py                  # Slot entries: parsing, refusals
+│       │   ├── legacy.py                # Checkpoints without slot entries: their probe fields
 │       │   ├── registry.py              # HeadType contract + `granite_switch.slots` entry points
 │       │   ├── routing.py               # Load-time tables: bank rows, LoRA rows, markers, read layers
 │       │   ├── outputs.py               # Output modes (select, merge) applied to the logits

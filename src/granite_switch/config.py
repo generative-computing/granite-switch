@@ -65,12 +65,16 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         slots (List[dict]): One slot entry per slot, saying what it runs:
             ``{"type": "lora"}`` for an adapter, or a head type's entry (read
             layer, bank row, output, settings). See
-            ``granite_switch.slots`` and docs/SLOT_API.md. None for a
-            checkpoint composed before slot entries: its entries are rebuilt from
-            ``adapter_kinds``, ``probe_label_token_ids`` and
-            ``probe_read_layers``, which a checkpoint with slot entries also keeps,
-            derived from its entries, for metadata consumers. This does not
-            make compact banks or custom head types readable by older runtimes.
+            ``granite_switch.slots`` and docs/SLOT_API.md. A head type has no
+            config field of its own: its entry carries everything. None for a
+            checkpoint composed before slot entries: its entries are rebuilt
+            from ``adapter_kinds`` and its legacy probe fields
+            (``granite_switch.slots.legacy``), which a checkpoint with slot
+            entries also keeps, derived from its entries, for metadata
+            consumers. This does not make compact banks or custom head types
+            readable by older runtimes.
+        adapter_kinds (List[str]): Each slot's type, ``"lora"`` or a head
+            type's name. Derived from ``slots`` when they are given.
 
         Switch attention parameters:
             control_token_gain (float): Attention gain for control/non-control separation. Default: 15.0.
@@ -231,12 +235,10 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         # Shadow Residual (SR) parameters
         cross_stream_rank: int | None = None,
         dual_stream: bool = False,
-        # Slots: what each slot runs (see granite_switch.slots)
+        # Slots: what each slot runs (see granite_switch.slots), and each
+        # slot's type
         slots: list[dict] | None = None,
-        # Legacy probe fields, still read from older checkpoints
         adapter_kinds: list[str] | None = None,
-        probe_label_token_ids: list[list[int] | None] | None = None,
-        probe_read_layers: list[int | None] | None = None,
         # Decision adapters (resolved from io.yaml by the composer)
         decision_adapter: str | None = None,
         decision_specs: dict[str, dict] | None = None,
@@ -442,12 +444,12 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         self.max_lora_rank = max_lora_rank
         self.adapter_ranks = adapter_ranks
 
-        # Each slot has a type (granite_switch.slots): "lora" for a LoRA /
-        # aLoRA / Shadow Residual adapter, or a registered head type such as
-        # "probe". With ``slots`` given, a slot's kind is its slot type.
-        # Without it (every checkpoint composed before slot entries), adapter_kinds
-        # and the probe_* fields below say the same thing, and the slot
-        # entries are rebuilt from them (slots.spec._legacy_entries).
+        # Each slot's type: "lora" for a LoRA / aLoRA / Shadow Residual
+        # adapter, or a registered head type such as "probe". With ``slots``
+        # given, it is the slot entry's type. A checkpoint composed before slot
+        # entries carries adapter_kinds and legacy probe fields instead;
+        # granite_switch.slots.legacy checks those (and writes them for a
+        # checkpoint with slot entries), so no head type is named here.
         self.slots = slots
         if slots is not None:
             from .slots.spec import parse_entries
@@ -459,104 +461,14 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
                     f"types {kinds_from_slots}."
                 )
             adapter_kinds = kinds_from_slots
-        _VALID_KINDS = ("lora", "probe")
-        if adapter_kinds is None:
+        elif adapter_kinds is None:
             adapter_kinds = ["lora"] * num_adapters
-        else:
-            if len(adapter_kinds) != num_adapters:
-                raise ValueError(
-                    f"adapter_kinds length ({len(adapter_kinds)}) must equal "
-                    f"num_adapters ({num_adapters})."
-                )
-            # A checkpoint with slot entries may name any registered type; the registry
-            # checks it when the model is built. The legacy fields knew two.
-            invalid = [
-                k
-                for k in adapter_kinds
-                if not isinstance(k, str) or (slots is None and k not in _VALID_KINDS)
-            ]
-            if invalid:
-                raise ValueError(
-                    f"adapter_kinds values must be one of {_VALID_KINDS}; "
-                    f"got invalid entries {invalid}"
-                )
         self.adapter_kinds = adapter_kinds
-        # Probe metadata resolved at compose time.
-        if probe_label_token_ids is not None:
-            if len(probe_label_token_ids) != num_adapters:
-                raise ValueError(
-                    f"probe_label_token_ids length "
-                    f"({len(probe_label_token_ids)}) must equal num_adapters "
-                    f"({num_adapters}); it is indexed by adapter_index - 1, with "
-                    f"None on non-probe slots."
-                )
-            for i, (kind, ids) in enumerate(zip(adapter_kinds, probe_label_token_ids)):
-                if kind == "probe":
-                    if not ids:
-                        raise ValueError(
-                            f"probe slot {i} must declare its label token ids; "
-                            f"got {ids!r}."
-                        )
-                    if any(tid < 0 for tid in ids):
-                        raise ValueError(
-                            f"probe_label_token_ids[{i}] must all be >= 0 "
-                            f"(real token ids); got {ids}"
-                        )
-                elif ids:
-                    raise ValueError(
-                        f"non-probe slot {i} must have no label token ids; got {ids!r}."
-                    )
-        elif slots is None and any(k == "probe" for k in adapter_kinds):
-            raise ValueError(
-                "adapter_kinds declares a probe slot but "
-                "probe_label_token_ids is unset. The probe exit emits its "
-                "verdict as a label word, so the per-label token ids are required. "
-                "Re-compose so config.json carries probe_label_token_ids."
-            )
-        self.probe_label_token_ids = probe_label_token_ids
 
-        # Per slot: zero-based decoder layer a probe reads (switch cache
-        # layers excluded); None reads the final post-norm hidden state.
-        if probe_read_layers is not None:
-            if len(probe_read_layers) != num_adapters:
-                raise ValueError(
-                    f"probe_read_layers length ({len(probe_read_layers)}) "
-                    f"must equal num_adapters ({num_adapters})."
-                )
-            num_decoder_layers = self.num_hidden_layers - SWITCH_CACHE_LAYERS
-            for i, (kind, layer) in enumerate(zip(adapter_kinds, probe_read_layers)):
-                if layer is None:
-                    continue
-                if kind != "probe":
-                    raise ValueError(
-                        f"non-probe slot {i} must have no read layer; got {layer!r}."
-                    )
-                # bool is an int subclass.
-                if (
-                    not isinstance(layer, int)
-                    or isinstance(layer, bool)
-                    or not 0 <= layer < num_decoder_layers
-                ):
-                    raise ValueError(
-                        f"probe_read_layers[{i}] = {layer!r} must be an int in "
-                        f"0..{num_decoder_layers - 1}; omit it for the final layer."
-                    )
-        self.probe_read_layers = probe_read_layers
+        from .slots.legacy import resolve_legacy_fields
 
-        # Derived metadata: a checkpoint with slot entries also writes the
-        # legacy probe fields, from its probe entries. This version reads
-        # the entries; the copies are never read back.
-        if slots is not None:
-            probe_label_token_ids = [
-                list((e.get("output") or {}).get("token_ids") or [])
-                if e.get("type") == "probe"
-                else None
-                for e in slots
-            ]
-            self.probe_label_token_ids = probe_label_token_ids
-            self.probe_read_layers = [
-                e.get("read_layer") if e.get("type") == "probe" else None for e in slots
-            ]
+        resolve_legacy_fields(self)
+
         # Derived: LoRA rows. A checkpoint with slot entries keeps one row per adapter
         # slot (heads take none); every older one has a row per slot, and the
         # rank of a head slot's row is the placeholder compose wrote for it.
