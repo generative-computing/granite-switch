@@ -102,8 +102,8 @@ from granite_switch.hf.switch.codes import (
     KerdockDGCodeGenerator,
     recover_count_from_signal,
 )
-from granite_switch.slots.split import (
-    build_head_slot_lut,
+from granite_switch.shadow_streams.split import (
+    build_head_shadow_stream_lut,
     split_head_indices,
 )
 from granite_switch.token_exchange import (
@@ -316,10 +316,10 @@ class MultiSwitch(nn.Module):
         # non-persistent buffer is zeroed by checkpoint loading. This LUT uses -1
         # as the "not a control token" sentinel, so an all-zero LUT would rewrite
         # EVERY token id to 0 in apply_token_exchange.
-        # adapter_kind_lut: marks which adapter indices are head slots, so
+        # adapter_kind_lut: marks which adapter indices are head shadow streams, so
         # split_indices can route those positions out of the LoRA stream. None when
-        # no slot is a head.
-        kind_lut = build_head_slot_lut(hf_config)
+        # no shadow stream is a head.
+        kind_lut = build_head_shadow_stream_lut(hf_config)
         if kind_lut is not None:
             self.register_buffer("adapter_kind_lut", kind_lut, persistent=False)
         else:
@@ -336,7 +336,7 @@ class MultiSwitch(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Split ``[total_tokens]`` into (lora_indices, head_indices).
 
-        See :func:`granite_switch.slots.split.split_head_indices`.
+        See :func:`granite_switch.shadow_streams.split.split_head_indices`.
         """
         return split_head_indices(self.adapter_kind_lut, adapter_indices)
 

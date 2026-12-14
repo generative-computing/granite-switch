@@ -51,30 +51,30 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
     substitution.
 
     Args:
-        num_adapters (int): Number of slots: adapters and head slots.
+        num_adapters (int): Number of shadow streams: adapters and head shadow streams.
             Default: 0. Index 0 always means "base / no adapter".
         adapter_token_ids (List[int]): Token IDs for adapter control.
             Length: num_adapters (or num_adapters + 1 with a leading base-reset
-            token). Must be unique. adapter_token_ids[i] activates slot i+1
-            (1-indexed output), an adapter or a head slot.
+            token). Must be unique. adapter_token_ids[i] activates shadow stream i+1
+            (1-indexed output), an adapter or a head.
             Output 0 = base.
         adapter_substitute_token_ids (List[int]): Token IDs whose embeddings
             replace the control-token embeddings before the decoder runs.
             Length: num_adapters (or num_adapters + 1 with a leading base-reset
             token). Required when num_adapters > 0.
-        slots (List[dict]): One slot entry per slot, saying what it runs:
+        shadow_streams (List[dict]): One entry per shadow stream, saying what it runs:
             ``{"type": "lora"}`` for an adapter, or a head type's entry (read
             layer, bank row, output, settings). See
-            ``granite_switch.slots`` and docs/SLOT_API.md. A head type has no
+            ``granite_switch.shadow_streams`` and docs/SHADOW_STREAM_API.md. A head type has no
             config field of its own: its entry carries everything. None for a
-            checkpoint composed before slot entries: its entries are rebuilt
+            checkpoint composed before shadow stream entries: its entries are rebuilt
             from ``adapter_kinds`` and its legacy probe fields
-            (``granite_switch.slots.legacy``), which a checkpoint with slot
+            (``granite_switch.shadow_streams.legacy``), which a checkpoint with shadow stream
             entries also keeps, derived from its entries, for metadata
             consumers. This does not make compact banks or custom head types
             readable by older runtimes.
-        adapter_kinds (List[str]): Each slot's type, ``"lora"`` or a head
-            type's name. Derived from ``slots`` when they are given.
+        adapter_kinds (List[str]): Each shadow stream's type, ``"lora"`` or a head
+            type's name. Derived from ``shadow_streams`` when they are given.
 
         Switch attention parameters:
             control_token_gain (float): Attention gain for control/non-control separation. Default: 15.0.
@@ -235,9 +235,9 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         # Shadow Residual (SR) parameters
         cross_stream_rank: int | None = None,
         dual_stream: bool = False,
-        # Slots: what each slot runs (see granite_switch.slots), and each
-        # slot's type
-        slots: list[dict] | None = None,
+        # Shadow streams: what each shadow stream runs (see granite_switch.shadow_streams), and each
+        # shadow stream's type
+        shadow_streams: list[dict] | None = None,
         adapter_kinds: list[str] | None = None,
         # Decision adapters (resolved from io.yaml by the composer)
         decision_adapter: str | None = None,
@@ -309,7 +309,7 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
                     f"one of {_allowed_lens} (num_adapters={num_adapters})."
                 )
             # Token-exchange builds the control→substitute LUT keyed by adapter token id;
-            # duplicates would silently collapse to a single slot.
+            # duplicates would silently collapse to a single shadow stream.
             if len(set(adapter_token_ids)) != len(adapter_token_ids):
                 raise ValueError(
                     f"adapter_token_ids must be unique; got {adapter_token_ids}"
@@ -444,41 +444,48 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         self.max_lora_rank = max_lora_rank
         self.adapter_ranks = adapter_ranks
 
-        # Each slot's type: "lora" for a LoRA / aLoRA / Shadow Residual
-        # adapter, or a registered head type such as "probe". With ``slots``
-        # given, it is the slot entry's type. A checkpoint composed before slot
+        # Each shadow stream's type: "lora" for a LoRA / aLoRA / Shadow Residual
+        # adapter, or a registered head type such as "probe". With ``shadow_streams``
+        # given, it is the shadow stream entry's type. A checkpoint composed before shadow stream
         # entries carries adapter_kinds and legacy probe fields instead;
-        # granite_switch.slots.legacy checks those (and writes them for a
-        # checkpoint with slot entries), so no head type is named here.
-        self.slots = slots
-        if slots is not None:
-            from .slots.spec import parse_entries
+        # granite_switch.shadow_streams.legacy checks those (and writes them for a
+        # checkpoint with shadow stream entries), so no head type is named here.
+        self.shadow_streams = shadow_streams
+        if shadow_streams is not None:
+            from .shadow_streams.spec import parse_entries
 
-            kinds_from_slots = [s.type for s in parse_entries(slots, num_adapters)]
-            if adapter_kinds is not None and list(adapter_kinds) != kinds_from_slots:
+            kinds_from_shadow_streams = [
+                s.type for s in parse_entries(shadow_streams, num_adapters)
+            ]
+            if (
+                adapter_kinds is not None
+                and list(adapter_kinds) != kinds_from_shadow_streams
+            ):
                 raise ValueError(
-                    f"adapter_kinds {adapter_kinds} disagree with the slot entries' "
-                    f"types {kinds_from_slots}."
+                    f"adapter_kinds {adapter_kinds} disagree with the shadow stream entries' "
+                    f"types {kinds_from_shadow_streams}."
                 )
-            adapter_kinds = kinds_from_slots
+            adapter_kinds = kinds_from_shadow_streams
         elif adapter_kinds is None:
             adapter_kinds = ["lora"] * num_adapters
         self.adapter_kinds = adapter_kinds
 
-        from .slots.legacy import resolve_legacy_fields
+        from .shadow_streams.legacy import resolve_legacy_fields
 
         resolve_legacy_fields(self)
 
-        # Derived: LoRA rows. A checkpoint with slot entries keeps one row per adapter
-        # slot (heads take none); every older one has a row per slot, and the
-        # rank of a head slot's row is the placeholder compose wrote for it.
-        if slots is not None:
-            lora_slots = [i for i, k in enumerate(adapter_kinds) if k == "lora"]
+        # Derived: LoRA rows. A checkpoint with shadow stream entries keeps one row per adapter
+        # shadow stream (heads take none); every older one has a row per shadow stream, and the
+        # rank of a head shadow stream's row is the placeholder compose wrote for it.
+        if shadow_streams is not None:
+            lora_shadow_streams = [
+                i for i, k in enumerate(adapter_kinds) if k == "lora"
+            ]
         else:
-            lora_slots = list(range(num_adapters))
-        self.num_lora_rows = len(lora_slots)
+            lora_shadow_streams = list(range(num_adapters))
+        self.num_lora_rows = len(lora_shadow_streams)
         self.lora_row_ranks = (
-            [adapter_ranks[i] for i in lora_slots]
+            [adapter_ranks[i] for i in lora_shadow_streams]
             if adapter_ranks is not None
             else None
         )
@@ -499,7 +506,7 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         if lora_target_modules is None:
             lora_target_modules = []
 
-            # A checkpoint with slot entries and heads only has no LoRA rows, so it gets
+            # A checkpoint with shadow stream entries and heads only has no LoRA rows, so it gets
             # no LoRA wrappers either: its layers are the base's plain linears.
             if self.num_adapters > 0 and self.num_lora_rows > 0:
                 # Attention modules: the switch model is attention-only, so

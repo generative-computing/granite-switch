@@ -191,7 +191,7 @@ def _compose_sr_probe(path: Path, read_layers=(None,)):
     the exact layer and normalization read without random margins.
     """
     from granite_switch.composer import GraniteSwitchComposer
-    from granite_switch.slots.types.probe import PROBE_HEAD_FILE
+    from granite_switch.shadow_streams.types.probe import PROBE_HEAD_FILE
 
     base, sr, probe = (path / name for name in ("base", "sr", "probe"))
     base.mkdir(parents=True)

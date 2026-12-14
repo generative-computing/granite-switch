@@ -156,7 +156,7 @@ omit = [
     "*/granite_switch/tutorials/*",
     # The probe head type's vLLM module: its forward needs CUDA (torch.mm with
     # out_dtype has no CPU kernel), so like vllm/* it is covered on GPU.
-    "*/granite_switch/slots/types/probe/vllm_head.py",
+    "*/granite_switch/shadow_streams/types/probe/vllm_head.py",
 ]
 
 [tool.setuptools.packages.find]

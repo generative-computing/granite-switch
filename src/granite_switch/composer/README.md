@@ -35,7 +35,7 @@ Adapters can come from four places:
 1. **HuggingFace adapter libraries** -- repositories containing multiple adapters in the `adapter_name/model/technology/` layout
 2. **Single adapter directories** -- a local path or HF repo pointing directly to one adapter (contains `adapter_config.json`)
 3. **YAML manifest files** -- a `.yaml`/`.yml` file listing adapter names, paths, and types
-4. **Built-in adapter slots** -- empty LoRA slots created via `--built-in-adapters`
+4. **Built-in adapters** -- empty LoRA adapters created via `--built-in-adapters`
 
 ```bash
 # HuggingFace libraries (auto-downloaded)
@@ -53,7 +53,7 @@ Adapters can come from four places:
 # Mix of sources
 --adapters ibm-granite/granitelib-rag-r1.0 /path/to/custom-adapter adapters.yaml
 
-# Built-in empty slots (no external weights)
+# Built-in empty adapters (no external weights)
 --built-in-adapters base reasoning
 ```
 
@@ -71,24 +71,24 @@ context_relevance:
   type: "lora"
 ```
 
-Each top-level key is the slot name. Required fields per adapter:
+Each top-level key is the shadow stream name. Required fields per adapter:
 - **`path`** -- absolute path to the adapter directory (must contain `adapter_model.safetensors` and `adapter_config.json`)
 - **`type`** -- adapter technology: `"alora"` or `"lora"`
 
-A manifest entry can instead make its slot a **head slot**, such as an activation probe, with
+A manifest entry can instead make its shadow stream a **head shadow stream**, such as an activation probe, with
 these keys (`type` is not used for a head: its control token always goes last):
 
 ```yaml
 safety:
   path: "/path/to/safety-head"     # holds the head type's weights file (probe_head.safetensors)
-  kind: "probe"                    # the slot type
+  kind: "probe"                    # the shadow stream type
   labels: ["safe", "unsafe"]       # output words, each a single token
   layer: 20                        # optional read layer; omit for the final norm
   output: {mode: "select"}         # optional: select (default) or merge, with weight
   settings: {}                     # optional, checked by the head type
 ```
 
-See [The Slot API](../../../docs/SLOT_API.md) and the
+See [The Shadow Stream API](../../../docs/SHADOW_STREAM_API.md) and the
 [activation probe guide](../../../tutorials/guides/activation_probe_slots.md).
 
 ## Selecting Adapters
@@ -159,7 +159,7 @@ python -m granite_switch.composer.compose_granite_switch \
 | `--technology-filter` | `alora\|lora` | both | Only include adapters of this technology type |
 | `--technology` | `alora\|lora` | auto-detect | Fallback technology when auto-detection fails |
 | `--list-adapters` | flag | off | List available adapters and exit (no build) |
-| `--built-in-adapters` | `str ...` | `[]` | Names for built-in (empty LoRA) adapter slots |
+| `--built-in-adapters` | `str ...` | `[]` | Names for built-in (empty LoRA) adapters |
 | `--lora-rank` | `int` | `8` | LoRA rank for built-in adapters |
 | `--lora-alpha` | `float` | same as rank | LoRA alpha for built-in adapters |
 | `--switch-head-dim` | `int` | auto | Dimension of Q/K/V vectors in switch attention |
@@ -194,7 +194,7 @@ python -m granite_switch.composer.compose_granite_switch \
   --adapters ibm-granite/granitelib-rag-r1.0 \
   --technology-filter lora
 
-# Combine library adapters with built-in slots
+# Combine library adapters with built-in adapters
 python -m granite_switch.composer.compose_granite_switch \
   --base-model ibm-granite/granite-4.1-3b \
   --adapters ibm-granite/granitelib-core-r1.0 \

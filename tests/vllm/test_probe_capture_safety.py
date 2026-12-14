@@ -28,18 +28,18 @@ from granite_switch.vllm.granite_switch_model import (
 class _StubProbeHead(torch.nn.Module):
     """Score = row * hidden[:, 0], so a score shows which row and source it read.
 
-    A legacy config puts each probe slot's head at row ``slot - 1``, and
-    the model passes ``1 + row``, so here the row IS the slot id.
+    A legacy config puts each probe shadow stream's head at row ``shadow_stream - 1``, and
+    the model passes ``1 + row``, so here the row IS the shadow stream id.
     """
 
     def forward(self, x, rows):
         return (rows.to(x.dtype) * x[:, 0]).unsqueeze(-1).expand(-1, 2)
 
 
-def _config(num_slots, read_layers=None, kinds=None):
-    """A tiny legacy config: per 1-based slot, its kind and read layer."""
-    kinds = kinds or ["probe"] * num_slots
-    read_layers = read_layers or [None] * num_slots
+def _config(num_shadow_streams, read_layers=None, kinds=None):
+    """A tiny legacy config: per 1-based shadow stream, its kind and read layer."""
+    kinds = kinds or ["probe"] * num_shadow_streams
+    read_layers = read_layers or [None] * num_shadow_streams
     return GraniteSwitchConfig(
         vocab_size=300,
         hidden_size=4,
@@ -50,44 +50,46 @@ def _config(num_slots, read_layers=None, kinds=None):
         num_hidden_layers=12,  # 2 switch cache layers + 10 decoder layers
         num_attention_heads=1,
         num_key_value_heads=1,
-        num_adapters=num_slots,
-        adapter_token_ids=[89 + i for i in range(num_slots)],
-        adapter_substitute_token_ids=[1] * num_slots,
-        adapter_names=[f"slot{i + 1}" for i in range(num_slots)],
+        num_adapters=num_shadow_streams,
+        adapter_token_ids=[89 + i for i in range(num_shadow_streams)],
+        adapter_substitute_token_ids=[1] * num_shadow_streams,
+        adapter_names=[f"shadow_stream{i + 1}" for i in range(num_shadow_streams)],
         adapter_kinds=kinds,
         probe_label_token_ids=[[100, 200] if k == "probe" else None for k in kinds],
         probe_read_layers=[
             layer if k == "probe" else None for k, layer in zip(kinds, read_layers)
         ],
         max_lora_rank=4,
-        adapter_ranks=[4] * num_slots,
+        adapter_ranks=[4] * num_shadow_streams,
         switch_head_dim=16,
         embedding_multiplier=1.0,
     )
 
 
 class _Model(torch.nn.Module):
-    """Stands in for ``GraniteSwitchModel``: its real slot tables, a stub head.
+    """Stands in for ``GraniteSwitchModel``: its real shadow stream tables, a stub head.
 
     ``read_layers``/``kinds`` are per 1-based slot; None reads the final layer.
     """
 
     _score_group = GraniteSwitchModel._score_group
 
-    def __init__(self, slot_of_marker, read_layers=None, kinds=None, slots=None):
+    def __init__(
+        self, shadow_stream_of_marker, read_layers=None, kinds=None, shadow_streams=None
+    ):
         super().__init__()
-        self.config = _config(max(slot_of_marker.values()), read_layers, kinds)
-        if slots is not None:
+        self.config = _config(max(shadow_stream_of_marker.values()), read_layers, kinds)
+        if shadow_streams is not None:
             self.config = GraniteSwitchConfig.from_dict(
-                {**self.config.to_dict(), "slots": slots}
+                {**self.config.to_dict(), "shadow_streams": shadow_streams}
             )
-        GraniteSwitchModel._init_slots(self, self.config)
+        GraniteSwitchModel._init_shadow_streams(self, self.config)
         self.probe_head = _StubProbeHead()
 
 
-def _run(model, slot_of_marker, tokens):
+def _run(model, shadow_stream_of_marker, tokens):
     """Call ``_compute_head_outputs`` on a flat token list; hidden[t] = t + 1."""
-    indices = [slot_of_marker.get(t, 0) for t in tokens]
+    indices = [shadow_stream_of_marker.get(t, 0) for t in tokens]
     hidden = torch.arange(1.0, len(tokens) + 1).unsqueeze(1).expand(-1, 4)
     return GraniteSwitchModel._compute_head_outputs(
         model, hidden, torch.tensor(indices), torch.zeros(len(tokens), 2)
@@ -102,57 +104,57 @@ def _score(model, layer, hidden_value, indices, scores):
     )
 
 
-def _final_group_slots(model):
+def _final_group_shadow_streams(model):
     (group,) = model._head_final_groups
     return getattr(model, group[1]).tolist()
 
 
 def test_every_marker_token_gets_its_slot_and_score():
     model = _Model({90: 2, 91: 3})
-    scores, slot = _run(model, {90: 2, 91: 3}, [5, 6, 90, 7, 8, 9, 91])
-    assert slot.tolist() == [0, 0, 2, 0, 0, 0, 3]
+    scores, shadow_stream = _run(model, {90: 2, 91: 3}, [5, 6, 90, 7, 8, 9, 91])
+    assert shadow_stream.tolist() == [0, 0, 2, 0, 0, 0, 3]
     assert scores[2].tolist() == [6.0, 6.0]  # slot 2 * hidden 3
     assert scores[6].tolist() == [21.0, 21.0]  # slot 3 * hidden 7
 
 
 def test_marker_is_identified_by_id_at_any_position():
     model = _Model({90: 2, 91: 3})
-    _, slot = _run(model, {90: 2, 91: 3}, [90, 5, 6, 91])
-    assert slot.tolist() == [2, 0, 0, 3]
+    _, shadow_stream = _run(model, {90: 2, 91: 3}, [90, 5, 6, 91])
+    assert shadow_stream.tolist() == [2, 0, 0, 3]
 
 
 def test_repeated_marker_of_the_same_slot_is_reported_each_time():
     model = _Model({90: 2, 91: 3})
-    _, slot = _run(model, {90: 2, 91: 3}, [90, 5, 90, 6])
-    assert slot.tolist() == [2, 0, 2, 0]
+    _, shadow_stream = _run(model, {90: 2, 91: 3}, [90, 5, 90, 6])
+    assert shadow_stream.tolist() == [2, 0, 2, 0]
 
 
 def test_no_marker_is_all_zero():
     model = _Model({90: 2, 91: 3})
-    scores, slot = _run(model, {90: 2, 91: 3}, [5, 6, 7])
-    assert slot.tolist() == [0, 0, 0]
+    scores, shadow_stream = _run(model, {90: 2, 91: 3}, [5, 6, 7])
+    assert shadow_stream.tolist() == [0, 0, 0]
     assert not scores.any()
 
 
 def test_transferred_marker_indices_need_no_input_ids():
     model = _Model({90: 2, 91: 3})
-    scores, slot = GraniteSwitchModel._compute_head_outputs(
+    scores, shadow_stream = GraniteSwitchModel._compute_head_outputs(
         model, torch.ones(3, 4), torch.tensor([0, 2, 0]), torch.zeros(3, 2)
     )
-    assert slot.tolist() == [0, 2, 0]
+    assert shadow_stream.tolist() == [0, 2, 0]
     assert scores.tolist() == [[0.0, 0.0], [2.0, 2.0], [0.0, 0.0]]
 
 
 def test_final_layer_scoring_leaves_intermediate_slot_scores_untouched():
     model = _Model({90: 2, 91: 3}, read_layers=[None, 1, None])
     pre_scores = torch.tensor([[0.0, 0.0], [99.0, 99.0], [0.0, 0.0]])
-    scores, slot = GraniteSwitchModel._compute_head_outputs(
+    scores, shadow_stream = GraniteSwitchModel._compute_head_outputs(
         model,
         torch.ones(3, 4),
         torch.tensor([0, 2, 3]),
         pre_scores,
     )
-    assert slot.tolist() == [0, 2, 3]
+    assert shadow_stream.tolist() == [0, 2, 3]
     assert scores[1].tolist() == [99.0, 99.0]  # slot 2 reads layer 1
     assert scores[2].tolist() == [3.0, 3.0]
 
@@ -170,19 +172,19 @@ def test_each_intermediate_layer_scores_only_its_own_slots():
 def test_slots_sharing_a_layer_form_one_group():
     model = _Model({90: 1, 91: 2})
     assert model._head_layer_groups == {}
-    assert _final_group_slots(model) == [1, 2]
-    scores, slot = _run(model, {90: 1, 91: 2}, [90, 5, 91])
-    assert slot.tolist() == [1, 0, 2]
+    assert _final_group_shadow_streams(model) == [1, 2]
+    scores, shadow_stream = _run(model, {90: 1, 91: 2}, [90, 5, 91])
+    assert shadow_stream.tolist() == [1, 0, 2]
     assert scores[0].tolist() == [1.0, 1.0]
     assert scores[2].tolist() == [6.0, 6.0]
 
 
 def test_lora_slots_form_no_group():
     model = _Model({91: 2}, kinds=["lora", "probe"])
-    assert _final_group_slots(model) == [2]
+    assert _final_group_shadow_streams(model) == [2]
     assert model._head_layer_groups == {}
-    _, slot = _run(model, {91: 2}, [5, 91, 6])
-    assert slot.tolist() == [0, 2, 0]
+    _, shadow_stream = _run(model, {91: 2}, [5, 91, 6])
+    assert shadow_stream.tolist() == [0, 2, 0]
 
 
 def test_profiling_random_slot_on_a_lora_slot_leaves_logits_untouched():
@@ -202,17 +204,17 @@ def test_profiling_random_slot_on_a_lora_slot_leaves_logits_untouched():
 def test_head_output_rewrite_is_sync_free_and_exact():
     """The logits rewrite matches a per-row reference and reads nothing back.
 
-    Slots: 1 LoRA, 2 a select head (2 labels), 3 LoRA, 4 a merge head (3 ids,
+    Shadow streams: 1 LoRA, 2 a select head (2 labels), 3 LoRA, 4 a merge head (3 ids,
     weight 0.5). One batch mixes head rows, LoRA rows, base rows and
-    out-of-range slots: a select row is -inf except its own label ids, which
+    out-of-range shadow streams: a select row is -inf except its own label ids, which
     carry its own scores; a merge row adds 0.5 * its scores on its ids; every
     other row is unchanged.
     """
-    from granite_switch.slots import routing as slot_routing
+    from granite_switch.shadow_streams import routing as shadow_stream_routing
 
     wrapper = GraniteSwitchForCausalLM.__new__(GraniteSwitchForCausalLM)
     torch.nn.Module.__init__(wrapper)
-    slots = [
+    shadow_streams = [
         {"type": "lora"},
         {"type": "probe", "head_row": 0, "output": {"token_ids": [7, 9]}},
         {"type": "lora"},
@@ -223,19 +225,21 @@ def test_head_output_rewrite_is_sync_free_and_exact():
         },
     ]
     model = _Model(
-        {90: 2, 91: 4}, kinds=["lora", "probe", "lora", "probe"], slots=slots
+        {90: 2, 91: 4},
+        kinds=["lora", "probe", "lora", "probe"],
+        shadow_streams=shadow_streams,
     )
     wrapper.model, wrapper.config = model, model.config
     outputs = {2: ("select", [7, 9], 1.0), 4: ("merge", [11, 3, 5], 0.5)}
-    assert slot_routing.head_outputs(model.config)["ids"].shape == (5, 3)
+    assert shadow_stream_routing.head_outputs(model.config)["ids"].shape == (5, 3)
 
     g = torch.Generator().manual_seed(0)
     for dtype in (torch.float32, torch.bfloat16):
         logits = torch.randn(8, 40, generator=g).to(dtype)
         scores = torch.randn(8, 3, generator=g)
-        slot = torch.tensor([0.0, 2.0, 1.0, 4.0, 3.0, 9.0, 2.0, -3.0])
+        shadow_stream = torch.tensor([0.0, 2.0, 1.0, 4.0, 3.0, 9.0, 2.0, -3.0])
         expected = logits.clone()
-        for r, s in enumerate(slot.long().tolist()):
+        for r, s in enumerate(shadow_stream.long().tolist()):
             if s in outputs:
                 mode, ids, weight = outputs[s]
                 own = scores[r, : len(ids)].to(dtype)
@@ -260,7 +264,7 @@ def test_head_output_rewrite_is_sync_free_and_exact():
             setattr(torch.Tensor, n, counting(n))
         try:
             out = GraniteSwitchForCausalLM._apply_head_scores(
-                wrapper, logits, scores, slot
+                wrapper, logits, scores, shadow_stream
             )
         finally:
             for n in names:
@@ -277,14 +281,14 @@ def test_scoring_resolves_replaced_registered_buffers():
     for tensor in old_buffers:
         tensor.zero_()
     scores = _score(model, 0, 3.0, [1, 2], torch.zeros(2, 2))
-    scores, slots = GraniteSwitchModel._compute_head_outputs(
+    scores, shadow_streams = GraniteSwitchModel._compute_head_outputs(
         model,
         torch.full((2, 4), 5.0),
         torch.tensor([1, 2]),
         scores,
     )
     assert scores.tolist() == [[5.0, 5.0], [6.0, 6.0]]
-    assert slots.tolist() == [1.0, 2.0]
+    assert shadow_streams.tolist() == [1.0, 2.0]
 
 
 @pytest.mark.parametrize("sr", [False, True], ids=["lora", "sr"])

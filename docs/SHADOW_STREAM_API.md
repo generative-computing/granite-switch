@@ -1,11 +1,11 @@
-# The Slot API: Head Slots and How to Write a Head Type
+# The Shadow Stream API: Head Shadow Streams and How to Write a Head Type
 
-Every slot in a Granite Switch checkpoint has a control token that turns it on, and a **slot
-type** that decides what runs at its tokens. A slot is either an adapter or a head:
+Every shadow stream in a Granite Switch checkpoint has a control token that turns it on, and a **shadow stream
+type** that decides what runs at its tokens. A shadow stream is either an adapter or a head:
 
-| | Adapter slot (`lora`) | Head slot (`probe`, or a registered type) |
+| | Adapter shadow stream (`lora`) | Head shadow stream (`probe`, or a registered type) |
 |---|---|---|
-| What runs | LoRA, aLoRA or Shadow Residual weights inside every decoder layer | A small module at one layer, at the slot's marker token |
+| What runs | LoRA, aLoRA or Shadow Residual weights inside every decoder layer | A small module at one layer, at the shadow stream's marker token |
 | Where its code lives | The core's fused LoRA kernels (built in) | The type's own HF and vLLM modules |
 | What it emits | Text, through the LM head | One token: the head's scores go into the marker's logits row |
 | Where its control token goes | Where its adapter was trained (start, before the invocation, generation prompt) | Last in the prompt (the chat template puts it there) |
@@ -13,19 +13,19 @@ type** that decides what runs at its tokens. A slot is either an adapter or a he
 A head's control token is its **marker**. The head reads the base model's hidden state at the
 marker, and the model rewrites that one row of logits.
 
-The probe ([activation probe slots](../tutorials/guides/activation_probe_slots.md)) is the first
+The probe ([activation probe guide](../tutorials/guides/activation_probe_slots.md)) is the first
 head type. A new type needs three things and no change to Granite Switch:
 
 1. **a config entry**, written by compose from the manifest;
 2. **forward code**: a `HeadType` subclass that builds the module, for HF and vLLM;
-3. **weights**: a safetensors file in each slot's folder.
+3. **weights**: a safetensors file in each shadow stream's folder.
 
-## The slot entry
+## The shadow stream entry
 
-`config.json` holds one entry per slot under `slots`, in the order of the control tokens:
+`config.json` holds one entry per shadow stream under `shadow_streams`, in the order of the control tokens:
 
 ```json
-"slots": [
+"shadow_streams": [
   {"type": "lora"},
   {"type": "probe", "read_layer": 20, "head_row": 0,
    "output": {"mode": "select", "token_ids": [9891, 2201]}},
@@ -37,15 +37,15 @@ head type. A new type needs three things and no change to Granite Switch:
 
 | Field | Meaning |
 |---|---|
-| `type` | `"lora"` for an adapter slot, or a registered head type's name |
+| `type` | `"lora"` for an adapter shadow stream, or a registered head type's name |
 | `read_layer` | The decoder layer the head reads, from 0; `null` reads after the final norm |
-| `head_row` | The slot's row in its type's weight bank. Each type numbers its own bank; compose assigns them |
+| `head_row` | The shadow stream's row in its type's weight bank. Each type numbers its own bank; compose assigns them |
 | `output.mode` | `select` or `merge` (below) |
 | `output.token_ids` | The tokens the scores land on, one per score, each token once |
 | `output.weight` | The scale for `merge`, a finite number (default 1.0) |
 | `settings` | A dict of anything type-specific; the type's `check` validates it |
 
-An adapter slot's entry is just `{"type": "lora"}`: its control token, substitute token and
+An adapter shadow stream's entry is just `{"type": "lora"}`: its control token, substitute token and
 template placement stay in the `adapter_*` config fields.
 
 **Output modes.** A head's scores always go into its marker's logits row:
@@ -64,49 +64,49 @@ Output IDs must be distinct integers inside the model's vocabulary. The built-in
 no settings. A custom type must validate every setting it accepts in `check` and reject unknown
 keys, so typos do not silently change its behavior.
 
-**Older checkpoints.** A checkpoint without `slots` loads as before: its entries are rebuilt from
+**Older checkpoints.** A checkpoint without `shadow_streams` loads as before: its entries are rebuilt from
 the older fields (`adapter_kinds`, `probe_label_token_ids`, `probe_read_layers`), in the layout it
-was written in. A checkpoint with slot entries also keeps those fields, derived from the entries,
-for metadata consumers; this version uses the slot entries. These fields do not guarantee that
+was written in. A checkpoint with shadow stream entries also keeps those fields, derived from the entries,
+for metadata consumers; this version uses the shadow stream entries. These fields do not guarantee that
 an older runtime can serve the checkpoint: custom types and compact banks require a runtime
-that understands slots. Deploy the runtime and plugin versions used to validate the checkpoint.
+that understands shadow streams. Deploy the runtime and plugin versions used to validate the checkpoint.
 
 ## Writing a head type
 
 A head type is a `HeadType` subclass, registered by name:
 
 ```python
-from granite_switch.slots import HeadType, register_head_type
+from granite_switch.shadow_streams import HeadType, register_head_type
 
 
 @register_head_type
 class MLPHeadType(HeadType):
     name = "mlp_head"                    # the entry's "type"
-    weights_file = "mlp_head.safetensors"  # the file each slot folder ships
+    weights_file = "mlp_head.safetensors"  # the file each shadow stream folder ships
 
     def check(self, spec, config):       # optional: validate spec.settings
         ...
 
-    def hf_module(self, specs, config):  # one module holding every slot of this type
+    def hf_module(self, specs, config):  # one module holding every shadow stream of this type
         ...
 
-    def load_weights(self, module, row, state, spec):  # copy one slot's file into its row
+    def load_weights(self, module, row, state, spec):  # copy one shadow stream's file into its row
         ...
 ```
 
 | Member | Required | What it does |
 |---|---|---|
 | `name` | yes | The registry key, and the `type` of the entries it serves |
-| `hf_module(specs, config)` | yes | Builds the module for every slot of this type (`specs`, one `SlotSpec` each) |
-| `load_weights(module, row, state, spec)` | yes | Copies one slot's trained weights (`state`, read from `weights_file`) into row `row` of the module. Compose calls it |
-| `weights_file` | no | The file a slot folder ships (default `head.safetensors`) |
+| `hf_module(specs, config)` | yes | Builds the module for every shadow stream of this type (`specs`, one `ShadowStreamSpec` each) |
+| `load_weights(module, row, state, spec)` | yes | Copies one shadow stream's trained weights (`state`, read from `weights_file`) into row `row` of the module. Compose calls it |
+| `weights_file` | no | The file a shadow stream folder ships (default `head.safetensors`) |
 | `module_name` | no | The model attribute, and so the checkpoint key prefix, of the module (default `head_<name>`) |
-| `check(spec, config)` | no | Validates one slot's `settings`; raise `ValueError` |
+| `check(spec, config)` | no | Validates one shadow stream's `settings`; raise `ValueError` |
 | `vllm_module(specs, config)` | no | The vLLM module. Defaults to the HF module, which must then follow the vLLM rules below |
 
 A complete example is
-[`tests/shared/slot_plugins/mlp_head.py`](../tests/shared/slot_plugins/mlp_head.py): a small
-two-layer MLP per slot, in `merge` mode.
+[`tests/shared/shadow_stream_plugins/mlp_head.py`](../tests/shared/shadow_stream_plugins/mlp_head.py): a small
+two-layer MLP per shadow stream, in `merge` mode.
 
 Type names must be valid identifiers, other than `lora`, `alora` and `sr`, which label adapters.
 Module names must also be public (no leading underscore), unique across head types, and must not
@@ -126,8 +126,8 @@ scores = module(hidden, rows)
 | Argument | Shape | What it holds |
 |---|---|---|
 | `hidden` | `[n, hidden_size]` | The read layer's hidden state, one row per token passed in |
-| `rows` | `[n]` | Which slot's weights each token uses: the slot's `head_row` + 1. A 0 means "no slot of this type here" |
-| returns | `[n, width]` | One score per output token, in the order of its `token_ids`, in any float dtype; `width` must cover the largest output count among this type's slots. Extra columns are ignored. Values on rows with 0 are ignored |
+| `rows` | `[n]` | Which shadow stream's weights each token uses: the shadow stream's `head_row` + 1. A 0 means "no shadow stream of this type here" |
+| returns | `[n, width]` | One score per output token, in the order of its `token_ids`, in any float dtype; `width` must cover the largest output count among this type's shadow streams. Extra columns are ignored. Values on rows with 0 are ignored |
 
 The core checks the output's rank, row count, floating dtype and minimum width. A missing score
 is an error; zero padding only aligns different types with the checkpoint's shared score buffer.
@@ -162,32 +162,32 @@ inside it.
 ### What a head costs
 
 On HF the module runs on the markers only. On vLLM it runs on every token of every step, prefill
-and decode, once per read layer its slots use, so its cost grows with the step's tokens (up to the
+and decode, once per read layer its shadow streams use, so its cost grows with the step's tokens (up to the
 prefill budget), not with the number of markers. The probe is one matmul over all of them, which is
 small next to one decoder layer. Keep a type's work per token far below a decoder layer's.
 
 ### Registering a plugin
 
-A built-in type registers when `granite_switch.slots.types` is imported. A plugin package
-registers through the `granite_switch.slots` entry-point group, and Granite Switch loads it the
+A built-in type registers when `granite_switch.shadow_streams.types` is imported. A plugin package
+registers through the `granite_switch.shadow_streams` entry-point group, and Granite Switch loads it the
 first time a checkpoint names the type:
 
 ```toml
 # pyproject.toml of the plugin's package
-[project.entry-points."granite_switch.slots"]
-mlp_head = "my_slots.mlp_head:MLPHeadType"
+[project.entry-points."granite_switch.shadow_streams"]
+mlp_head = "my_shadow_streams.mlp_head:MLPHeadType"
 ```
 
 The entry point is what makes the type visible to every process: compose, HF, and vLLM's engine and
 worker processes, which import nothing from the caller.
 
 Install the plugin package in every environment that composes or serves the checkpoint, including
-vLLM workers (`pip install /path/to/my_slots`). An in-process decorator registration is enough
+vLLM workers (`pip install /path/to/my_shadow_streams`). An in-process decorator registration is enough
 for experimentation, but a saved checkpoint does not contain the plugin's Python code. Verify
 discovery from a fresh process before serving:
 
 ```bash
-python -c "from granite_switch.slots import get_head_type; print(type(get_head_type('mlp_head')))"
+python -c "from granite_switch.shadow_streams import get_head_type; print(type(get_head_type('mlp_head')))"
 ```
 
 - **Name the entry point after the type:** its name must be the class's `name`.
@@ -206,7 +206,7 @@ answerability:
   type: lora
 tox:                        # a probe on the base model
   path: ./tox               # holds probe_head.safetensors
-  kind: probe               # the slot type
+  kind: probe               # the shadow stream type
   labels: ["yes", "no"]     # quote YAML labels; each must be a single token
   layer: 20                 # the read layer; omit for the final norm
 nudge:                      # a plugin type, in merge mode
@@ -219,7 +219,7 @@ nudge:                      # a plugin type, in merge mode
 
 | Key | Meaning |
 |---|---|
-| `kind` | The slot type. Omitted, or `lora`, means an adapter |
+| `kind` | The shadow stream type. Omitted, or `lora`, means an adapter |
 | `labels` | The output words, turned into `output.token_ids` |
 | `layer` | The read layer (`read_layer`) |
 | `output` | `mode`, `weight`, or explicit `token_ids` |
@@ -230,20 +230,20 @@ with ignored head settings. Give either `labels` or `output.token_ids`, not both
 be non-empty strings; quote YAML words such as `"yes"` and `"no"` to keep them from becoming
 booleans. Unknown head fields are rejected.
 
-A head entry's `type` is not used: a head's marker always goes last. For each head slot, compose
-looks up the type, turns the labels into token ids, gives the slot the next row of its type's bank,
+A head entry's `type` is not used: a head's marker always goes last. For each head shadow stream, compose
+looks up the type, turns the labels into token ids, gives the shadow stream the next row of its type's bank,
 asks the type to check the entry, loads the folder's `weights_file` through `load_weights`, and puts
 the marker last in the chat template. It prints one line per head:
 
 ```
-Head slots:
+Head shadow streams:
   tox (probe) → select over token ids [9891, 2201] @ layer 20
   nudge (mlp_head) → merge over token ids [9891, 2201] @ final norm
 ```
 
-**Weights layout.** All slots of a type share one module, one row per slot: the probe's bank is
+**Weights layout.** All shadow streams of a type share one module, one row per shadow stream: the probe's bank is
 `model.probe_head.*`, another type's is `model.head_<type>.*`. Heads take no LoRA rows: the LoRA
-tensors hold rows for adapter slots only, and slots may come in any order.
+tensors hold rows for adapter shadow streams only, and shadow streams may come in any order.
 
 ## A head reads the base model
 
@@ -273,7 +273,7 @@ a head prompt with no other control token; `Conversation` can keep earlier ones 
   [Where a marker goes](#where-a-marker-goes).
 - **One head per request.** A head reads at its marker, the prompt's last token, so two verdicts
   on one prompt take two requests.
-- **Speculative decoding and microbatching** are refused with head slots on vLLM.
+- **Speculative decoding and microbatching** are refused with head shadow streams on vLLM.
 
 ### Where a marker goes
 

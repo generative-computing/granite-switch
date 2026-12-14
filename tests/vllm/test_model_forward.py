@@ -59,9 +59,9 @@ class TestAdapterIndicesWiring:
         _run_inner_class("TestAdapterIndicesWiring")
 
 
-class TestProbeSlotRouting:
+class TestProbeShadowStreamRouting:
     def test_suite(self):
-        _run_inner_class("TestProbeSlotRouting")
+        _run_inner_class("TestProbeShadowStreamRouting")
 
 
 class TestKVVisibility:
@@ -69,26 +69,26 @@ class TestKVVisibility:
         _run_inner_class("TestKVVisibility")
 
 
-class TestSlotCompactRows:
+class TestShadowStreamCompactRows:
     def test_suite(self):
-        _run_inner_class("TestSlotCompactRows")
+        _run_inner_class("TestShadowStreamCompactRows")
 
 
-class TestSlotHeadsOnly:
+class TestShadowStreamHeadsOnly:
     def test_suite(self):
-        _run_inner_class("TestSlotHeadsOnly")
+        _run_inner_class("TestShadowStreamHeadsOnly")
 
 
-class TestSlotPluginMerge:
+class TestShadowStreamPluginMerge:
     def test_suite(self):
-        _run_inner_class("TestSlotPluginMerge")
+        _run_inner_class("TestShadowStreamPluginMerge")
 
 
-class TestSlotHeadOutputFit:
+class TestShadowStreamHeadOutputFit:
     def test_suite(self):
-        _run_inner_class("TestSlotHeadOutputFit")
+        _run_inner_class("TestShadowStreamHeadOutputFit")
 
 
-class TestSlotPersistentBuffers:
+class TestShadowStreamPersistentBuffers:
     def test_suite(self):
-        _run_inner_class("TestSlotPersistentBuffers")
+        _run_inner_class("TestShadowStreamPersistentBuffers")

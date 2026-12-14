@@ -4,7 +4,7 @@
 Compose a Granite Switch model with embedded LoRA adapters.
 
 Adapters can be provided as HuggingFace repo IDs, local paths, or built-in
-(empty LoRA) slots.
+(empty LoRA) adapters.
 
 Examples:
   # Build with all adapters from all libraries
@@ -13,7 +13,7 @@ Examples:
                  ibm-granite/granitelib-core-r1.0 \\
                  ibm-granite/granitelib-guardian-r1.0
 
-  # Built-in adapter slots only
+  # Built-in adapters only
   python compose_granite_switch.py --built-in-adapters base
 
   # With a return-to-base control token (<|base_reset|>), so one request can
@@ -114,7 +114,7 @@ def build_control_token_lists(tokenizer, all_discovered, base_reset, head_names=
         tokenizer: HuggingFace tokenizer (mutated: control tokens are added).
         all_discovered: ``(adapter_path, adapter_name, technology, source)`` tuples.
         base_reset: Whether to also emit the ``<|base_reset|>`` control token.
-        head_names: The names of the head slots.
+        head_names: The names of the head shadow streams.
 
     Returns:
         ``(adapter_token_ids, special_tokens, adapter_substitute_token_ids)``
@@ -370,7 +370,7 @@ def _extract_hf_snapshot_commit(adapter_path):
 
     Returns ``None`` when the adapter is not a HuggingFace snapshot —
     including local-path adapters, YAML-declared adapters pointing to
-    arbitrary locations, and built-in slots (``adapter_path is None``). The
+    arbitrary locations, and built-in adapters (``adapter_path is None``). The
     gate is containment under :data:`huggingface_hub.constants.HF_HUB_CACHE`,
     which rules out paths that happen to contain a ``snapshots/<40 hex>``
     segment by coincidence.
@@ -895,7 +895,7 @@ Examples:
         type=str,
         nargs="*",
         default=[],
-        help="Names for built-in (empty LoRA) adapter slots",
+        help="Names for built-in (empty LoRA) adapters",
     )
     parser.add_argument(
         "--lora-rank",
@@ -1241,7 +1241,7 @@ def build():
         return 1
 
     # Combine external + built-in adapter lists.
-    # External adapters occupy slots 0..N-1, built-ins occupy N..N+M-1.
+    # External adapters occupy indices 0..N-1, built-ins occupy N..N+M-1.
     # Tuples are 4-element: (path, name, technology, source)
     # Shadow Residual is read out of the weights, not out of the
     # adapter_name/model/technology/ path (which only ever spells alora/lora, and
@@ -1249,11 +1249,11 @@ def build():
     # token lands, and SR has exactly one usable activation point — the anchor at
     # the end of the generation prompt — so a mislabelled SR checkpoint must not
     # be able to fall through to aLoRA or sequence-start placement.
-    # A head slot is labelled with its slot type (the manifest's ``kind``), so
+    # A head shadow stream is labelled with its shadow stream type (the manifest's ``kind``), so
     # BUILD.md and adapter_index.json show "probe" or a plugin's name. Its
-    # marker goes last whatever the type: the tokenizer setup finds head slots
+    # marker goes last whatever the type: the tokenizer setup finds head shadow streams
     # by name (head_names), not by label. An adapter satisfies at most one
-    # test -- an SR adapter carries ``cross_stream`` weights, a head slot
+    # test -- an SR adapter carries ``cross_stream`` weights, a head shadow stream
     # carries a head's weights instead -- and SR goes first because it is read
     # from the artifact rather than from a label.
     head_kinds = {
@@ -1272,12 +1272,12 @@ def build():
         )
         for path, name, tech, source in discovered_adapters
     ]
-    # External LoRA slots first, then head slots, each in manifest order (a
+    # External LoRA shadow streams first, then head shadow streams, each in manifest order (a
     # stable sort; False sorts before True). The composer takes any order when
-    # the config has slot entries; this keeps the slot layout of checkpoints
-    # composed before slot entries. Only the external slots are sorted: the
+    # the config has shadow stream entries; this keeps the shadow stream layout of checkpoints
+    # composed before shadow stream entries. Only the external shadow streams are sorted: the
     # built-ins must follow all of them, because the composer reads the first
-    # len(adapter_paths) slots as external and the rest as built-ins.
+    # len(adapter_paths) shadow streams as external and the rest as built-ins.
     external_discovered.sort(key=lambda t: t[1] in head_kinds)
     built_in_discovered = [
         (None, name, "builtin", None) for name in (args.built_in_adapters or [])
@@ -1445,19 +1445,19 @@ def build():
                 _anchor_text, _sub, _mode = load_activation_anchor(_path, tokenizer)
             adapter_substitute_token_ids[_sub_offset + _i] = _sub
 
-    # Head slots: one slot entry per slot (granite_switch.slots). A head
-    # slot's type is its manifest ``kind``; its label words become the output
+    # Head shadow streams: one shadow stream entry per shadow stream (granite_switch.shadow_streams). A head
+    # shadow stream's type is its manifest ``kind``; its label words become the output
     # token ids, ``layer`` its read layer. Every head type goes through the
     # same code; the type itself checks its settings when the model is built.
     if any(m.get("kind", "lora") != "lora" for m in head_meta.values()):
-        slots = []
+        shadow_streams = []
         head_rows: dict[str, int] = {}
-        print("\nHead slots:")
+        print("\nHead shadow streams:")
         for name in adapter_names:
             meta = head_meta.get(name, {})
             kind = meta.get("kind", "lora")
             if kind == "lora":
-                slots.append({"type": "lora"})
+                shadow_streams.append({"type": "lora"})
                 continue
             output = dict(meta.get("output") or {})
             labels = meta.get("labels")
@@ -1480,7 +1480,7 @@ def build():
             }
             if meta.get("settings"):
                 entry["settings"] = dict(meta["settings"])
-            slots.append(entry)
+            shadow_streams.append(entry)
             where = (
                 "final norm"
                 if entry["read_layer"] is None
@@ -1490,7 +1490,7 @@ def build():
                 f"  {name} ({kind}) → {output['mode']} over token ids "
                 f"{output['token_ids']} @ {where}"
             )
-        optional_kwargs["slots"] = slots
+        optional_kwargs["shadow_streams"] = shadow_streams
 
     model = GraniteSwitchComposer.from_base_and_adapters(
         base_model_name_or_path=base_model_local_path,
@@ -1560,8 +1560,8 @@ def build():
     print("Generating compose report...")
     print("=" * 80)
     if hasattr(model, "_build_mappings"):
-        # The report analyzes LoRA weights, so it gets the LoRA slots only, in
-        # slot order (their row order): a head folder carries a head, not
+        # The report analyzes LoRA weights, so it gets the LoRA shadow streams only, in
+        # shadow stream order (their row order): a head folder carries a head, not
         # adapter_model.safetensors.
         lora_report = [
             (path, name)

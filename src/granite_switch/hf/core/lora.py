@@ -392,8 +392,8 @@ class GraniteLoRAEmbeddedAttention(nn.Module):
         self.kv_size = kv_size
 
         if "qkv_proj" in config.lora_target_modules:
-            # One row per LoRA slot (config.num_lora_rows): the model maps each
-            # token's slot to its row before the layers run.
+            # One row per LoRA shadow stream (config.num_lora_rows): the model maps each
+            # token's shadow stream to its row before the layers run.
             num_adapters = config.num_lora_rows
             max_lora_rank = max(config.adapter_ranks) if config.adapter_ranks else 0
             self.qkv_proj = MergedSwitchedLoRALinear(

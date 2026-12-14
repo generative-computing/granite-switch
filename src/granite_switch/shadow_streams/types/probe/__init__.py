@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The activation probe: a linear head per slot, ``scores = W @ h + b``.
+"""The activation probe: a linear head per shadow stream, ``scores = W @ h + b``.
 
-The first head type on the slot API. Its modules live with it (``hf_head``,
+The first head type on the shadow stream API. Its modules live with it (``hf_head``,
 ``vllm_head``), and a probe checkpoint keeps its weight names
 (``model.probe_head.weight`` / ``.bias``) and its numbers.
 
-Weights: a slot folder ships ``probe_head.safetensors`` with ``weight``
+Weights: a shadow stream folder ships ``probe_head.safetensors`` with ``weight``
 ``[n_labels, hidden]`` and ``bias`` ``[n_labels]``. Output: ``select`` over the
 label words' token ids -- the request emits one label word.
 """
@@ -30,14 +30,14 @@ class ProbeType(HeadType):
     def check(self, spec, config):
         if spec.settings:
             raise ValueError(
-                f"probe slot {spec.slot} accepts no settings; got {sorted(spec.settings)}."
+                f"probe shadow stream {spec.shadow_stream} accepts no settings; got {sorted(spec.settings)}."
             )
 
     @staticmethod
     def _shape(specs, config):
         rows = 1 + max(s.head_row for s in specs)
-        if config.slots is None:
-            # A legacy checkpoint's bank has a row per slot, probe or not.
+        if config.shadow_streams is None:
+            # A legacy checkpoint's bank has a row per shadow stream, probe or not.
             rows = config.num_adapters
         width = max(s.num_outputs for s in specs)
         return config.hidden_size, rows, width

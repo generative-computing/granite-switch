@@ -60,8 +60,8 @@ def test_probe_head_built_only_when_slot_present():
     m_clf = GraniteSwitchForCausalLM(_probe_config(["lora", "probe"]))
     assert not hasattr(m_lora.model, "probe_head")
     assert m_clf.model.probe_head is not None
-    # The bank holds the slot's head row: a legacy config (no
-    # ``slots``) keeps the old layout, one row per slot.
+    # The bank holds the shadow stream's head row: a legacy config (no
+    # ``shadow_streams``) keeps the old layout, one row per shadow stream.
     assert m_clf.model.probe_head.num_rows == 2
     assert m_clf.model.probe_head.num_labels == 2
 
@@ -352,9 +352,9 @@ def test_intermediate_layer_probe_scores_that_layers_output():
 
     assert model.model._last_lora_indices[0, -1].item() == 0
     assert model.model._last_head_indices[0, -1].item() == 2
-    rows, pos, verdict, slots, _ = model.model._last_head_scores
-    expected = model.model.probe_head(out.hidden_states[1][rows, pos], slots)
-    final = model.model.probe_head(out.hidden_states[-1][rows, pos], slots)
+    rows, pos, verdict, shadow_streams, _ = model.model._last_head_scores
+    expected = model.model.probe_head(out.hidden_states[1][rows, pos], shadow_streams)
+    final = model.model.probe_head(out.hidden_states[-1][rows, pos], shadow_streams)
     torch.testing.assert_close(verdict, expected)
     assert not torch.allclose(verdict, final)
     torch.testing.assert_close(out.logits[0, -1, [100, 200]], verdict[0])
@@ -380,9 +380,11 @@ def test_final_decoder_layer_read_uses_pre_norm_output():
     finally:
         hook.remove()
 
-    rows, pos, verdict, slots, _ = model.model._last_head_scores
-    expected = model.model.probe_head(captured[0][rows, pos], slots)
-    final_norm = model.model.probe_head(out.hidden_states[-1][rows, pos], slots)
+    rows, pos, verdict, shadow_streams, _ = model.model._last_head_scores
+    expected = model.model.probe_head(captured[0][rows, pos], shadow_streams)
+    final_norm = model.model.probe_head(
+        out.hidden_states[-1][rows, pos], shadow_streams
+    )
     torch.testing.assert_close(verdict, expected)
     assert not torch.allclose(verdict, final_norm)
 
@@ -399,13 +401,13 @@ def test_batch_slots_score_at_their_own_read_layers():
             output_hidden_states=True,
         )
 
-    rows, pos, verdict, slots, _ = model.model._last_head_scores
-    assert slots.tolist() == [1, 2]
+    rows, pos, verdict, shadow_streams, _ = model.model._last_head_scores
+    assert shadow_streams.tolist() == [1, 2]
     final_score = model.model.probe_head(
-        out.hidden_states[-1][rows[:1], pos[:1]], slots[:1]
+        out.hidden_states[-1][rows[:1], pos[:1]], shadow_streams[:1]
     )
     intermediate_score = model.model.probe_head(
-        out.hidden_states[1][rows[1:], pos[1:]], slots[1:]
+        out.hidden_states[1][rows[1:], pos[1:]], shadow_streams[1:]
     )
     torch.testing.assert_close(verdict[:1], final_score)
     torch.testing.assert_close(verdict[1:], intermediate_score)

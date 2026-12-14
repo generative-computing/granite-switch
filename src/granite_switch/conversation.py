@@ -47,7 +47,7 @@ LoRA turn always full-renders. This happens on its own; nothing detects "LoRA".
 Under ``PRESERVE_MIXED_HISTORY`` that full render is a re-prefill -- it drops the
 preserved control tokens for that turn.
 
-Head turns. A head slot (a probe, or any registered head type) answers a
+Head turns. A head shadow stream (a probe, or any registered head type) answers a
 question *about* the conversation with one token, read at its marker, the
 prompt's last token. It is not a turn *in* the conversation, so it is handled
 apart:
@@ -63,12 +63,12 @@ apart:
 * Its verdict joins the transcript as text only. Recording it adds an assistant
   message; the kept ids stay where they were, and the next turn's delta carries
   the head turn's text. A marker is never kept inside a later prompt, where it
-  would route the tokens after it through the head's slot.
+  would route the tokens after it through the head's shadow stream.
 * :meth:`completion_payload` asks for one token for a head turn, unless the
   caller passes ``max_tokens``.
 
-Which slots are heads comes from the config (``adapter_names`` and
-``adapter_kinds``); without them, every slot is treated as an adapter.
+Which shadow streams are heads comes from the config (``adapter_names`` and
+``adapter_kinds``); without them, every shadow stream is treated as an adapter.
 
 Not handled here: returning routing to *base* between two adapter regions. That
 needs a base-reset control token, which this module never emits, so under this
@@ -233,7 +233,7 @@ class Conversation:
         self._control_ids = set(getattr(config, "adapter_token_ids", None) or [])
         self._control_text_cache: list[str] | None = None
 
-        # Head slots (see the module docstring): every slot whose kind is not an
+        # Head shadow streams (see the module docstring): every shadow stream whose kind is not an
         # adapter. A head turn is recorded as text only.
         names = list(getattr(config, "adapter_names", None) or [])
         kinds = list(getattr(config, "adapter_kinds", None) or [])
@@ -394,7 +394,7 @@ class Conversation:
         return PromptTokenIds(ids, self.policy)
 
     def is_head(self, adapter):
-        """True when ``adapter`` names a head slot (a probe or another head type)."""
+        """True when ``adapter`` names a head shadow stream (a probe or another head type)."""
         return adapter is not None and adapter in self._head_names
 
     def _build_reprefill(self, adapter, **template_kwargs):

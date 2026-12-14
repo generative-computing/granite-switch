@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A checkpoint with slot entries, served by a real vLLM engine.
+"""A checkpoint with shadow stream entries, served by a real vLLM engine.
 
 The other engine tests serve probe checkpoints in the legacy layout, with
-every head on the base model. This one serves the slot API's layout through
+every head on the base model. This one serves the shadow stream API's layout through
 the engine, eager and under FULL CUDA graphs, and on two GPUs:
 
 * compact LoRA rows: the heads take no LoRA rows;
 * read layers: ``tox_l0`` reads decoder layer 0, ``tox`` the final norm;
-* a plugin head type, found only through its ``granite_switch.slots`` entry
+* a plugin head type, found only through its ``granite_switch.shadow_streams`` entry
   point, in merge mode: the example ``mlp_head``.
 
 Identity probes expose the state they read: ``tox``'s packed scores must be the
@@ -28,10 +28,11 @@ import pytest
 import torch
 
 pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="vLLM slot serving test requires a GPU"
+    not torch.cuda.is_available(),
+    reason="vLLM shadow stream serving test requires a GPU",
 )
 
-WORKER = os.path.join(os.path.dirname(__file__), "_slot_serving_worker.py")
+WORKER = os.path.join(os.path.dirname(__file__), "_shadow_stream_serving_worker.py")
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(WORKER)))
 HEADS = ("tox", "tox_l0", "nudge")
 
@@ -40,14 +41,14 @@ HEADS = ("tox", "tox_l0", "nudge")
 def plugin_site(tmp_path_factory):
     """A dist-info that exposes the example plugin only as an entry point."""
     site = tmp_path_factory.mktemp("plugin_site")
-    info = site / "gs_slot_test_plugins-0.0.0.dist-info"
+    info = site / "gs_shadow_stream_test_plugins-0.0.0.dist-info"
     info.mkdir()
     (info / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: gs-slot-test-plugins\nVersion: 0.0.0\n"
+        "Metadata-Version: 2.1\nName: gs-shadow-stream-test-plugins\nVersion: 0.0.0\n"
     )
     (info / "entry_points.txt").write_text(
-        "[granite_switch.slots]\n"
-        "mlp_head = tests.shared.slot_plugins.mlp_head:MLPHeadType\n"
+        "[granite_switch.shadow_streams]\n"
+        "mlp_head = tests.shared.shadow_stream_plugins.mlp_head:MLPHeadType\n"
     )
     return str(site)
 
@@ -89,7 +90,7 @@ def _run(argv, plugin_site, out_path, timeout=1800):
 
 @pytest.fixture(scope="module")
 def composed(tmp_path_factory, plugin_site):
-    out = tmp_path_factory.mktemp("slot_ckpt")
+    out = tmp_path_factory.mktemp("shadow_stream_ckpt")
     return _run(["compose", str(out)], plugin_site, str(out / "compose.json"))
 
 
@@ -114,13 +115,13 @@ def _check(served, composed):
     assert gap_layer > 0.1 and gap_merge > 0.1, (gap_layer, gap_merge)
 
     seq = served["sequential"]
-    by_slot = {}
-    for slot, name in enumerate(HEADS, start=2):
+    by_shadow_stream = {}
+    for shadow_stream, name in enumerate(HEADS, start=2):
         first, replay = seq[name]
-        assert [r["slot"] for r in first["records"]] == [slot]
+        assert [r["shadow_stream"] for r in first["records"]] == [shadow_stream]
         assert replay["records"] == first["records"]
         record, output = first["records"][0], first["outputs"][0]
-        by_slot[slot] = record
+        by_shadow_stream[shadow_stream] = record
         if name in ("tox", "tox_l0"):
             # Identity probe: the scores are the state it read, exactly; tox
             # reads the final state, which is also the served hidden state.
@@ -143,10 +144,10 @@ def _check(served, composed):
 
     # One mixed batch: the same three head rows, and the SR request.
     mixed = served["mixed"]
-    assert sorted(r["slot"] for r in mixed["records"]) == [2, 3, 4]
+    assert sorted(r["shadow_stream"] for r in mixed["records"]) == [2, 3, 4]
     for record in mixed["records"]:
-        alone = by_slot[record["slot"]]
-        gap = gap_merge if record["slot"] == 4 else gap_layer
+        alone = by_shadow_stream[record["shadow_stream"]]
+        gap = gap_merge if record["shadow_stream"] == 4 else gap_layer
         assert (
             _dist(record["rewritten_label_logits"], alone["rewritten_label_logits"])
             < gap / 3
@@ -160,14 +161,18 @@ def _check(served, composed):
 
 
 @pytest.mark.parametrize("mode", ["eager", "full"])
-def test_slots_checkpoint_serves_every_head(composed, plugin_site, tmp_path, mode):
+def test_shadow_streams_checkpoint_serves_every_head(
+    composed, plugin_site, tmp_path, mode
+):
     _check(_serve(composed, plugin_site, tmp_path, mode), composed)
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two GPUs")
 @pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2)], ids=["tp2", "pp2"])
 @pytest.mark.parametrize("mode", ["eager", "full"])
-def test_slots_checkpoint_on_two_gpus(composed, plugin_site, tmp_path, mode, tp, pp):
+def test_shadow_streams_checkpoint_on_two_gpus(
+    composed, plugin_site, tmp_path, mode, tp, pp
+):
     """Heads on two GPUs: every rank holds the head banks, and the scores
     cross pipeline stages, so each run matches the HF reference as one GPU does."""
     _check(_serve(composed, plugin_site, tmp_path, mode, tp=tp, pp=pp), composed)

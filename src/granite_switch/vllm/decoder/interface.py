@@ -36,7 +36,7 @@ from vllm.logger import init_logger
 from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from vllm.model_executor.models.utils import is_pp_missing_parameter
 
-from granite_switch.slots.checkpoint import HeadWeightLoader
+from granite_switch.shadow_streams.checkpoint import HeadWeightLoader
 
 from ..core import (
     FusedLoRAKernelMeta,
@@ -398,7 +398,7 @@ class LoRADecoderInterface(DecoderInterface):
         return loaded_params
 
     def finalize_modules(self, model, config) -> None:
-        # One rank per LoRA row (the LoRA tensors' first dim), not per slot.
+        # One rank per LoRA row (the LoRA tensors' first dim), not per shadow stream.
         adapter_ranks = getattr(config, "lora_row_ranks", None)
         if adapter_ranks is None:
             return
@@ -555,7 +555,7 @@ class SRDecoderInterface(DecoderInterface):
         return loaded
 
     def finalize_modules(self, model, config) -> None:
-        # One rank per LoRA row (the LoRA tensors' first dim), not per slot.
+        # One rank per LoRA row (the LoRA tensors' first dim), not per shadow stream.
         adapter_ranks = getattr(config, "lora_row_ranks", None)
         if adapter_ranks is None:
             return

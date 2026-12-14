@@ -1,31 +1,31 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The slot API on composed models: a head slot type plugs in with a
+"""The shadow stream API on composed models: a head shadow stream type plugs in with a
 config entry, a module and a weights file, and nothing else
-(``granite_switch.slots``).
+(``granite_switch.shadow_streams``).
 
 CPU, tiny models composed by the real composer. Covers:
 
-* an example plugin type (``tests/shared/slot_plugins/mlp_head.py``) run end
+* an example plugin type (``tests/shared/shadow_stream_plugins/mlp_head.py``) run end
   to end, with ``merge``;
 * a head module's wider, other-dtype output fitted to its score row;
 * a head reads the base model, even after a Shadow Residual adapter's token;
-* compact LoRA rows: head slots take no row in the LoRA tensors;
+* compact LoRA rows: head shadow streams take no row in the LoRA tensors;
 * strict head loading: a missing, unexpected or misshaped head tensor is refused;
 * the legacy checkpoint layout, unchanged.
 
-What needs no model is tested in ``tests/unit/``: the registry, slot
-entries and output modes (``test_slot_entries.py``); the routing tables,
-head modules and strict head loading (``test_slot_heads.py``).
+What needs no model is tested in ``tests/unit/``: the registry, shadow stream
+entries and output modes (``test_shadow_stream_entries.py``); the routing tables,
+head modules and strict head loading (``test_shadow_stream_heads.py``).
 """
 
 import pytest
 import torch
 from safetensors.torch import save_file
 
-from granite_switch.slots import HeadType
-from granite_switch.slots import routing as slot_routing
-from granite_switch.slots.registry import _REGISTRY
-from granite_switch.slots.types.probe import PROBE_HEAD_FILE
+from granite_switch.shadow_streams import HeadType
+from granite_switch.shadow_streams import routing as shadow_stream_routing
+from granite_switch.shadow_streams.registry import _REGISTRY
+from granite_switch.shadow_streams.types.probe import PROBE_HEAD_FILE
 from tests.composer.test_sr_compose_e2e import (
     CONTROL_TOKEN_ID,
     HIDDEN,
@@ -34,8 +34,8 @@ from tests.composer.test_sr_compose_e2e import (
     _create_sr_adapter,
     _create_standard_lora_adapter,
 )
-from tests.shared.slot_plugins.mlp_head import MLP_HEAD_FILE, MLPHeads
-from tests.unit.test_slot_entries import LABELS, _probe
+from tests.shared.shadow_stream_plugins.mlp_head import MLP_HEAD_FILE, MLPHeads
+from tests.unit.test_shadow_stream_entries import LABELS, _probe
 
 
 def _last_row(model, ids):
@@ -52,10 +52,10 @@ WIDTH = 8
 IDENTITY_LABELS = list(range(100, 100 + HIDDEN))
 
 
-def _compose(tmp_path, folders, slots, **kwargs):
-    """Compose ``folders``, ``[(name, folder), ...]`` in slot order, on a tiny base.
+def _compose(tmp_path, folders, shadow_streams, **kwargs):
+    """Compose ``folders``, ``[(name, folder), ...]`` in shadow stream order, on a tiny base.
 
-    Slot ``i`` gets control token ``CONTROL_TOKEN_ID + i``; every control token
+    Shadow stream ``i`` gets control token ``CONTROL_TOKEN_ID + i``; every control token
     embeds as token 1.
     """
     from granite_switch.composer import GraniteSwitchComposer
@@ -71,7 +71,7 @@ def _compose(tmp_path, folders, slots, **kwargs):
         adapter_token_ids=[CONTROL_TOKEN_ID + i for i in range(n)],
         adapter_substitute_token_ids=[1] * n,
         adapter_names=[name for name, _ in folders],
-        slots=slots,
+        shadow_streams=shadow_streams,
         switch_head_dim=16,
         **kwargs,
     ).eval()
@@ -90,7 +90,7 @@ def _lora(path):
 
 
 def _probe_folder(path, weight, bias=None):
-    """A probe slot's folder: its ``[n_labels, hidden]`` weight and its bias."""
+    """A probe shadow stream's folder: its ``[n_labels, hidden]`` weight and its bias."""
     path.mkdir(parents=True)
     if bias is None:
         bias = torch.zeros(weight.shape[0])
@@ -106,7 +106,7 @@ def _verdict_probe(path, label):
 
 
 def _mlp_head_folder(path, w1, w2):
-    """An ``mlp_head`` slot's folder."""
+    """An ``mlp_head`` shadow stream's folder."""
     path.mkdir(parents=True)
     save_file({"w1": w1, "w2": w2}, str(path / MLP_HEAD_FILE))
     return path
@@ -125,7 +125,7 @@ def _mlp_entry(mode="merge", weight=1.0, width=WIDTH):
 # The example plugin, end to end
 # --------------------------------------------------------------------------- #
 def _compose_with_plugin(tmp_path, mode, weight=1.0):
-    """A tiny base + one SR adapter + one ``mlp_head`` slot."""
+    """A tiny base + one SR adapter + one ``mlp_head`` shadow stream."""
     torch.manual_seed(3)
     w1, w2 = torch.randn(WIDTH, HIDDEN) * 0.3, torch.randn(len(LABELS), WIDTH)
     model = _compose(
@@ -145,12 +145,12 @@ def test_plugin_type_composes_and_merges(tmp_path):
     assert isinstance(module, MLPHeads)
     torch.testing.assert_close(module.w1[0], w1)
     torch.testing.assert_close(module.w2[0], w2)
-    # The head slot owns no LoRA row: the LoRA tensors hold the SR adapter only.
+    # The head shadow stream owns no LoRA row: the LoRA tensors hold the SR adapter only.
     assert model.config.num_lora_rows == 1
     assert model.model.layers[0].cross_stream.lora_B.shape[0] == 1
 
     # The same prompt, with and without the head's marker last. The marker is
-    # a head slot, so the LoRA path no-ops there, and its LM row must equal
+    # a head shadow stream, so the LoRA path no-ops there, and its LM row must equal
     # the plain model's row at that position, plus the head's scores.
     prompt = [10, 21, 20]
     marker = CONTROL_TOKEN_ID + 1
@@ -187,7 +187,7 @@ def test_plugin_type_survives_save_and_reload(tmp_path):
 
 
 def test_probe_rejects_unknown_settings(tmp_path):
-    with pytest.raises(ValueError, match="probe slot 1 accepts no settings"):
+    with pytest.raises(ValueError, match="probe shadow stream 1 accepts no settings"):
         _compose(
             tmp_path,
             [("probe", _verdict_probe(tmp_path / "head", 0))],
@@ -229,7 +229,7 @@ def test_bad_plugin_output_fails_with_its_name(tmp_path, monkeypatch, shape, dty
 
 def _buffered_head_model(tmp_path):
     """A composed model whose head has a parameter and a persistent buffer."""
-    from tests.shared.slot_plugins.buffered_head import BufferedHeadType
+    from tests.shared.shadow_stream_plugins.buffered_head import BufferedHeadType
 
     folder = tmp_path / "head"
     folder.mkdir()
@@ -252,7 +252,7 @@ def test_head_buffers_and_plain_weight_copies_survive_checkpoint_loading(tmp_pat
     model.save_pretrained(tmp_path / "checkpoint")
     loaded = load_model(str(tmp_path / "checkpoint")).eval()
     torch.testing.assert_close(_last_row(loaded, ids), expected)
-    # vLLM's strict loading of the same tensors: tests/unit/test_slot_heads.py.
+    # vLLM's strict loading of the same tensors: tests/unit/test_shadow_stream_heads.py.
 
 
 @pytest.mark.parametrize(
@@ -289,13 +289,13 @@ def test_hf_loads_head_tensors_strictly(tmp_path, edit, kwargs, error):
     from safetensors.torch import load_file
 
     from granite_switch.hf import GraniteSwitchForCausalLM
-    from tests.shared.slot_plugins.buffered_head import BufferedHeadType
+    from tests.shared.shadow_stream_plugins.buffered_head import BufferedHeadType
 
     checkpoint = tmp_path / "checkpoint"
     _buffered_head_model(tmp_path).save_pretrained(checkpoint)
     weights = checkpoint / "model.safetensors"
     state = load_file(str(weights))
-    edit(state, f"model.{slot_routing.module_attr(BufferedHeadType.name)}.")
+    edit(state, f"model.{shadow_stream_routing.module_attr(BufferedHeadType.name)}.")
     save_file(state, str(weights), metadata={"format": "pt"})
     with pytest.raises(ValueError, match=error):
         GraniteSwitchForCausalLM.from_pretrained(str(checkpoint), **kwargs)
@@ -397,7 +397,7 @@ def test_head_reads_the_base_model_after_an_sr_adapter(tmp_path):
 # --------------------------------------------------------------------------- #
 # Compact rows
 # --------------------------------------------------------------------------- #
-def test_head_slots_take_no_lora_rows_and_order_is_free(tmp_path):
+def test_head_shadow_streams_take_no_lora_rows_and_order_is_free(tmp_path):
     """[probe, lora, probe]: one LoRA row, a two-row probe bank, any order."""
     model = _compose(
         tmp_path,
@@ -410,16 +410,16 @@ def test_head_slots_take_no_lora_rows_and_order_is_free(tmp_path):
     )
     config = model.config
     assert config.num_lora_rows == 1
-    assert slot_routing.lora_row_lut(config).tolist() == [0, 0, 1, 0]
-    assert slot_routing.row_lut(config, "probe").tolist() == [0, 1, 0, 2]
+    assert shadow_stream_routing.lora_row_lut(config).tolist() == [0, 0, 1, 0]
+    assert shadow_stream_routing.row_lut(config, "probe").tolist() == [0, 1, 0, 2]
     assert model.model.probe_head.weight.shape[0] == 2
     lora_b = next(p for n, p in model.named_parameters() if "lora_B" in n)
     assert lora_b.shape[0] == 1
 
-    # The LoRA slot, in the middle, routes to LoRA row 1.
+    # The LoRA shadow stream, in the middle, routes to LoRA row 1.
     _last_row(model, [10, 251, 20, 30])
     assert model.model._last_lora_indices.tolist() == [[0, 2, 2, 2]]
-    # Each probe slot reads its own bank row.
+    # Each probe shadow stream reads its own bank row.
     assert int(_last_row(model, [10, 20, 250]).argmax()) == LABELS[0]
     assert int(_last_row(model, [10, 20, 252]).argmax()) == LABELS[1]
 
@@ -441,7 +441,7 @@ def test_heads_only_checkpoint_has_no_lora(tmp_path):
 
 
 def test_legacy_layout_is_unchanged(tmp_path):
-    """No ``slots``: every slot keeps its LoRA row and its probe-bank row."""
+    """No ``shadow_streams``: every shadow stream keeps its LoRA row and its probe-bank row."""
     model = _compose(
         tmp_path,
         [
@@ -453,7 +453,7 @@ def test_legacy_layout_is_unchanged(tmp_path):
         adapter_kinds=["lora", "probe", "probe"],
         probe_label_token_ids=[None, LABELS, LABELS],
     )
-    assert model.config.slots is None
+    assert model.config.shadow_streams is None
     assert model.model.probe_head.weight.shape[0] == 3
     lora_b = next(p for n, p in model.named_parameters() if "lora_B" in n)
     assert lora_b.shape[0] == 3
@@ -462,10 +462,10 @@ def test_legacy_layout_is_unchanged(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# Compose checks read LoRA rows, not slots
+# Compose checks read LoRA rows, not shadow streams
 # --------------------------------------------------------------------------- #
 def _compose_probe_before_sr(tmp_path):
-    """A probe in slot 1 and an SR adapter in slot 2: the adapter owns LoRA row 0."""
+    """A probe in shadow stream 1 and an SR adapter in shadow stream 2: the adapter owns LoRA row 0."""
     probe = _probe_folder(tmp_path / "probe", torch.randn(len(LABELS), HIDDEN))
     sr = _sr(tmp_path / "sr")
     model = _compose(
@@ -491,7 +491,7 @@ def test_cross_stream_check_finds_an_empty_adapter_after_a_head(tmp_path, capsys
 
 
 def test_population_table_has_one_column_per_lora_row(tmp_path):
-    """Given the LoRA slots only (as the compose report passes them), each
+    """Given the LoRA shadow streams only (as the compose report passes them), each
     column reads that adapter's own row."""
     from granite_switch.composer.arch import resolve_arch
     from granite_switch.composer.reporting.population_table import (

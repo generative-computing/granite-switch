@@ -31,9 +31,9 @@ def generate_adapter_population_table(
         dict with keys ``module_types``, ``adapter_names``, ``entries``,
         ``adapter_ranks``, ``max_rank``.
     """
-    # One column per LoRA row. The tensors hold rows, not slots: a slots
-    # checkpoint keeps one per adapter slot, so the caller passes the LoRA
-    # slots only, in slot (= row) order.
+    # One column per LoRA row. The tensors hold rows, not shadow streams: a checkpoint with
+    # ``shadow_streams`` keeps one per adapter shadow stream, so the caller passes the LoRA
+    # shadow streams only, in shadow stream (= row) order.
     num_adapters = min(model.config.num_lora_rows, len(adapter_paths))
     adapter_ranks = model.config.lora_row_ranks
     max_rank = model.config.max_lora_rank
@@ -51,7 +51,7 @@ def generate_adapter_population_table(
 
     if target_module_sets is None:
         target_module_sets = load_adapter_target_modules(adapter_paths)
-    # target_module_sets covers LoRA slots only (head slots carry no LoRA
+    # target_module_sets covers LoRA shadow streams only (head shadow streams carry no LoRA
     # weights, so source analysis never produced a target set for them).
     adapter_configs = [
         {

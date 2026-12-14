@@ -4,9 +4,14 @@
 import pytest
 import torch
 
-from granite_switch.slots import HeadType, get_head_type, register_head_type, registry
-from granite_switch.slots.outputs import fit_head_scores
-from granite_switch.slots.spec import parse_entries
+from granite_switch.shadow_streams import (
+    HeadType,
+    get_head_type,
+    register_head_type,
+    registry,
+)
+from granite_switch.shadow_streams.outputs import fit_head_scores
+from granite_switch.shadow_streams.spec import parse_entries
 
 
 @pytest.fixture(autouse=True)

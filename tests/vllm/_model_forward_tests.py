@@ -4,7 +4,7 @@ Inner file — run by test_model_forward.py in subprocess.
 
 Tests the full model wiring: switch -> adapter_indices -> decoder layers.
 All tests run on one CUDA GPU with synthetic weights (no Hub checkpoint needed).
-Slot API tests compose real checkpoint layouts before loading them into vLLM.
+Shadow Stream API tests compose real checkpoint layouts before loading them into vLLM.
 
 Requires CUDA GPU and vLLM installed. All tests are skipped otherwise.
 """
@@ -63,14 +63,14 @@ SEED = 42
 def _tiny_vllm_config(
     adapter_kinds=None,
     probe_label_token_ids=None,
-    slots=None,
+    shadow_streams=None,
     **extra,
 ):
     """Minimal GraniteSwitchConfig for single-GPU vLLM tests.
 
-    Two slots by default; ``slots`` (one entry per slot) sets the slot count.
+    Two shadow streams by default; ``shadow_streams`` (one entry per shadow stream) sets the shadow stream count.
     """
-    n = len(slots) if slots is not None else 2
+    n = len(shadow_streams) if shadow_streams is not None else 2
     return GraniteSwitchConfig(
         vocab_size=300,
         hidden_size=64,
@@ -88,7 +88,7 @@ def _tiny_vllm_config(
         adapter_ranks=[16] * n,
         adapter_kinds=adapter_kinds,
         probe_label_token_ids=probe_label_token_ids,
-        slots=slots,
+        shadow_streams=shadow_streams,
         **extra,
         switch_head_dim=32,
         max_position_embeddings=512,
@@ -484,7 +484,7 @@ class TestAdapterIndicesWiring(_VLLMModelTestBase):
         )
 
 
-class TestProbeSlotRouting(_VLLMModelTestBase):
+class TestProbeShadowStreamRouting(_VLLMModelTestBase):
     def _make_config(self):
         return _tiny_vllm_config(
             adapter_kinds=["lora", "probe"],
@@ -519,7 +519,7 @@ class TestProbeSlotRouting(_VLLMModelTestBase):
 
 
 # ════════════════════════════════════════════════════════════════════
-# 4b. Slot API: head types on the generic hooks (granite_switch.slots)
+# 4b. Shadow Stream API: head types on the generic hooks (granite_switch.shadow_streams)
 # ════════════════════════════════════════════════════════════════════
 
 _HEAD_LABELS = [100, 101]
@@ -538,41 +538,41 @@ def _non_labels(vocab_size):
     return [i for i in range(vocab_size) if i not in _HEAD_LABELS]
 
 
-class _SlotModelTestBase(_VLLMModelTestBase):
-    def _compose_config(self, slots, dual_stream=False):
-        from tests.shared.slot_models import compose_slot_model
+class _ShadowStreamModelTestBase(_VLLMModelTestBase):
+    def _compose_config(self, shadow_streams, dual_stream=False):
+        from tests.shared.shadow_stream_models import compose_shadow_stream_model
 
-        self._composed_model = compose_slot_model(
-            self._test_dir, slots, dual_stream=dual_stream
+        self._composed_model = compose_shadow_stream_model(
+            self._test_dir, shadow_streams, dual_stream=dual_stream
         )
         return self._composed_model.config
 
 
-class TestSlotCompactRows(_SlotModelTestBase):
-    """[probe, lora, probe]: one LoRA row, a two-row probe bank, any slot order."""
+class TestShadowStreamCompactRows(_ShadowStreamModelTestBase):
+    """[probe, lora, probe]: one LoRA row, a two-row probe bank, any shadow stream order."""
 
     def _make_config(self):
         return self._compose_config(
-            slots=[_probe_entry(0), {"type": "lora"}, _probe_entry(1)]
+            shadow_streams=[_probe_entry(0), {"type": "lora"}, _probe_entry(1)]
         )
 
     def test_rows_and_routing(self):
         self.model.eval()
         assert self.model.model.probe_head.weight.shape[0] == 2
         qkv = self.model.model.layers[0].self_attn.qkv_proj
-        assert qkv.num_adapters == 1  # LoRA tensors hold the adapter slot only
+        assert qkv.num_adapters == 1  # LoRA tensors hold the adapter shadow stream only
         assert self.model.model.lora_row_lut_t.tolist() == [0, 0, 1, 0]
 
         with torch.no_grad():
             self.model.model.probe_head.bias[1, :2] = torch.tensor([-5.0, 5.0])
-            # The last probe slot (3) reads its own bank row (1).
+            # The last probe shadow stream (3) reads its own bank row (1).
             logits = self._run_forward_and_logits([10, 20, 30, 252])
         last = logits[-1]
         assert int(last.argmax()) == _HEAD_LABELS[1]
         assert torch.isneginf(last[_non_labels(self.config.vocab_size)]).all()
 
         with torch.no_grad():
-            # The LoRA slot (2, in the middle) runs its LoRA row: it changes the
+            # The LoRA shadow stream (2, in the middle) runs its LoRA row: it changes the
             # post-control logits and leaves every row finite.
             plain = self._run_forward_and_logits([10, 20, 30, 40])
             adapted = self._run_forward_and_logits([10, 251, 30, 40])
@@ -580,11 +580,11 @@ class TestSlotCompactRows(_SlotModelTestBase):
         assert not torch.allclose(plain[2:], adapted[2:])
 
 
-class TestSlotHeadsOnly(_SlotModelTestBase):
-    """Every slot a head: no LoRA layers and no kernel metadata at all."""
+class TestShadowStreamHeadsOnly(_ShadowStreamModelTestBase):
+    """Every shadow stream a head: no LoRA layers and no kernel metadata at all."""
 
     def _make_config(self):
-        return self._compose_config(slots=[_probe_entry(0), _probe_entry(1)])
+        return self._compose_config(shadow_streams=[_probe_entry(0), _probe_entry(1)])
 
     def test_heads_only_serves_the_verdict(self):
         self.model.eval()
@@ -597,14 +597,14 @@ class TestSlotHeadsOnly(_SlotModelTestBase):
         assert int(logits[-1].argmax()) == _HEAD_LABELS[0]
 
 
-class TestSlotPluginMerge(_SlotModelTestBase):
+class TestShadowStreamPluginMerge(_ShadowStreamModelTestBase):
     """The example plugin type, with ``merge``: the LM row plus its scores."""
 
     def _make_config(self):
-        import tests.shared.slot_plugins.mlp_head  # noqa: F401 (registers it)
+        import tests.shared.shadow_stream_plugins.mlp_head  # noqa: F401 (registers it)
 
         return self._compose_config(
-            slots=[
+            shadow_streams=[
                 {"type": "lora"},
                 {
                     "type": "mlp_head",
@@ -640,7 +640,7 @@ class TestSlotPluginMerge(_SlotModelTestBase):
         assert not torch.allclose(merged[_HEAD_LABELS], plain[_HEAD_LABELS])
 
 
-class TestSlotHeadOutputFit(_SlotModelTestBase):
+class TestShadowStreamHeadOutputFit(_ShadowStreamModelTestBase):
     """A head module may return extra columns, in another float dtype.
 
     Here the module returns fp32 (the model runs bf16) and two columns more
@@ -649,7 +649,7 @@ class TestSlotHeadOutputFit(_SlotModelTestBase):
     """
 
     def _make_config(self):
-        return self._compose_config(slots=[{"type": "lora"}, _probe_entry(0)])
+        return self._compose_config(shadow_streams=[{"type": "lora"}, _probe_entry(0)])
 
     def test_wide_fp32_scores_fit_the_row(self, monkeypatch):
         self.model.eval()
@@ -666,11 +666,11 @@ class TestSlotHeadOutputFit(_SlotModelTestBase):
         assert torch.isneginf(last[_non_labels(self.config.vocab_size)]).all()
 
 
-class TestSlotPersistentBuffers(_SlotModelTestBase):
+class TestShadowStreamPersistentBuffers(_ShadowStreamModelTestBase):
     dual_stream = False
 
     def _make_config(self):
-        from tests.shared.slot_plugins.buffered_head import BufferedHeadType
+        from tests.shared.shadow_stream_plugins.buffered_head import BufferedHeadType
 
         config = self._compose_config(
             [{"type": "lora"}, {**_probe_entry(0), "type": BufferedHeadType.name}],
@@ -690,7 +690,7 @@ class TestSlotPersistentBuffers(_SlotModelTestBase):
         )
 
 
-class TestSlotPersistentBuffersSR(TestSlotPersistentBuffers):
+class TestShadowStreamPersistentBuffersSR(TestShadowStreamPersistentBuffers):
     dual_stream = True
 
 

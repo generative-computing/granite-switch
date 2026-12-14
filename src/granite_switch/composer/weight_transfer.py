@@ -13,7 +13,7 @@ import torch
 from safetensors import safe_open
 from tqdm import tqdm
 
-from granite_switch.slots import routing as slot_routing
+from granite_switch.shadow_streams import routing as shadow_stream_routing
 
 from .arch import ArchDescriptor
 
@@ -102,7 +102,7 @@ def transfer_base_weights(
 
     # Record target params (excluding LoRA, buffers and head banks)
     exclude_keywords = arch.lora_keywords + arch.buffer_keywords
-    head_prefixes = slot_routing.head_param_prefixes(switch_config)
+    head_prefixes = shadow_stream_routing.head_param_prefixes(switch_config)
     mapping_record["target_params"] = [
         name
         for name in switch_state_dict.keys()
@@ -337,7 +337,7 @@ def _validate_base_transfer(
 
     def _is_switch_owned(name: str) -> bool:
         # Switch-module params/buffers are self-initialized, not base weights;
-        # so are head-slot banks, which compose fills from each head's folder.
+        # so are head shadow stream banks, which compose fills from each head's folder.
         return (
             name.startswith("switch.")
             or ".switch." in name
@@ -686,7 +686,7 @@ def transfer_adapter_weights(
     stacked_adapters, adapter_mappings = stack_adapters(
         adapter_state_dicts=adapter_state_dicts,
         remapper=adapter_remapper,
-        # One row per LoRA slot (config.num_lora_rows); path i fills row i.
+        # One row per LoRA shadow stream (config.num_lora_rows); path i fills row i.
         num_adapters=model.config.num_lora_rows,
         max_lora_rank=model.config.max_lora_rank,
         adapter_ranks=model.config.lora_row_ranks[: len(adapter_paths)],
@@ -843,37 +843,46 @@ def validate_untied_lm_head_saved(output_path, expected_vocab_size, hidden_size)
 # ---------------------------------------------------------------------------
 
 
-def transfer_head_weights(head_paths: list[str], slots: list[int], model) -> None:
-    """Load each head slot's trained weights through its slot type.
+def transfer_head_weights(
+    head_paths: list[str], shadow_streams: list[int], model
+) -> None:
+    """Load each head shadow stream's trained weights through its shadow stream type.
 
-    A head slot's folder ships its type's ``weights_file``. The type's
-    ``load_weights`` checks it against the slot's entry and copies it into
-    the slot's ``head_row`` of that type's bank (``granite_switch.slots``). The
+    A head shadow stream's folder ships its type's ``weights_file``. The type's
+    ``load_weights`` checks it against the shadow stream's entry and copies it into
+    the shadow stream's ``head_row`` of that type's bank (``granite_switch.shadow_streams``). The
     composer never needs to know a type's tensor names or shapes.
 
     Args:
-        head_paths: Folders of the head slots.
-        slots: The 1-based slot index of each folder, aligned with *head_paths*.
+        head_paths: Folders of the head shadow streams.
+        shadow_streams: The 1-based shadow stream index of each folder, aligned with *head_paths*.
         model: GraniteSwitch model whose head banks are filled in place.
     """
     from safetensors.torch import load_file
 
-    from granite_switch.slots import get_head_type, slot_specs
-    from granite_switch.slots.routing import module_attr
+    from granite_switch.shadow_streams import get_head_type, shadow_stream_specs
+    from granite_switch.shadow_streams.routing import module_attr
 
-    specs = {s.slot: s for s in slot_specs(model.config)}
-    if len(head_paths) != len(slots) or len(slots) != len(set(slots)):
-        raise ValueError("Each head path must have one distinct slot index.")
-    if any(slot not in specs or not specs[slot].is_head for slot in slots):
-        raise ValueError(f"Head weights must target head slots; got {slots}.")
+    specs = {s.shadow_stream: s for s in shadow_stream_specs(model.config)}
+    if len(head_paths) != len(shadow_streams) or len(shadow_streams) != len(
+        set(shadow_streams)
+    ):
+        raise ValueError("Each head path must have one distinct shadow stream index.")
+    if any(
+        shadow_stream not in specs or not specs[shadow_stream].is_head
+        for shadow_stream in shadow_streams
+    ):
+        raise ValueError(
+            f"Head weights must target head shadow streams; got {shadow_streams}."
+        )
     print(f"Loading {len(head_paths)} trained head(s)...")
-    for path, slot in zip(head_paths, slots):
-        spec = specs[slot]
+    for path, shadow_stream in zip(head_paths, shadow_streams):
+        spec = specs[shadow_stream]
         head_type = get_head_type(spec.type)
         weights = Path(path) / head_type.weights_file
         if not weights.exists():
             raise FileNotFoundError(
-                f"Head slot '{path}' (type {spec.type}) is missing its trained "
+                f"Head shadow stream '{path}' (type {spec.type}) is missing its trained "
                 f"weights '{head_type.weights_file}'."
             )
         module = getattr(model.model, module_attr(spec.type))

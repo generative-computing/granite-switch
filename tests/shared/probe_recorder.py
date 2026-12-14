@@ -8,7 +8,7 @@ module scope. Each worker owns its records; the driver reads them through RPC.
 
 def install_probe_recorder(model):
     """Record after compute_logits, outside the compiled/captured forward."""
-    from granite_switch.slots import slot_specs
+    from granite_switch.shadow_streams import shadow_stream_specs
     from granite_switch.vllm.granite_switch_model import GraniteSwitchForCausalLM
 
     target = next(m for m in model.modules() if isinstance(m, GraniteSwitchForCausalLM))
@@ -19,24 +19,24 @@ def install_probe_recorder(model):
     h = config.hidden_size
     # Only the probe's bank is read back below; a checkpoint may have none.
     head = getattr(target.model, "probe_head", None)
-    specs = {s.slot: s for s in slot_specs(config)}
+    specs = {s.shadow_stream: s for s in shadow_stream_specs(config)}
 
     def compute_logits(hidden_states):
         logits = original(hidden_states)
         if logits is None:  # a tensor-parallel rank that gathers no logits
             return logits
-        slots = hidden_states[:, -1].round().long()
-        for row in (slots > 0).nonzero(as_tuple=True)[0].tolist():
-            spec = specs[int(slots[row])]
+        shadow_streams = hidden_states[:, -1].round().long()
+        for row in (shadow_streams > 0).nonzero(as_tuple=True)[0].tolist():
+            spec = specs[int(shadow_streams[row])]
             labels = list(spec.token_ids)
             n = len(labels)
             record = {
-                "slot": spec.slot,
+                "slot": spec.shadow_stream,
                 "packed_scores": hidden_states[row, h : h + n].float().cpu(),
                 "rewritten_label_logits": logits[row, labels].float().cpu(),
             }
             # Only a final-layer head reads the packed hidden-state prefix. The
-            # slot's head lives at its own row of the probe bank.
+            # shadow stream's head lives at its own row of the probe bank.
             if spec.read_layer is None and spec.type == "probe" and head is not None:
                 record["served_hidden"] = hidden_states[row, :h].float().cpu()
                 record["loaded_weight"] = head.weight[spec.head_row, :n].float().cpu()

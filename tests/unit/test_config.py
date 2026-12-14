@@ -277,7 +277,7 @@ class TestNoSharedMLP:
 
 
 # ════════════════════════════════════════════════════════════════════
-# N. Legacy probe fields (a checkpoint without slot entries)
+# N. Legacy probe fields (a checkpoint without shadow stream entries)
 # ════════════════════════════════════════════════════════════════════
 
 
@@ -309,7 +309,7 @@ class TestProbeReadLayers:
             GraniteSwitchConfig(**_probe_kwargs(probe_read_layers=[None, 2, 3]))
 
     def test_non_probe_slot_with_a_layer_raises(self):
-        with pytest.raises(ValueError, match="non-probe slot 0"):
+        with pytest.raises(ValueError, match="non-probe shadow stream 0"):
             GraniteSwitchConfig(**_probe_kwargs(probe_read_layers=[1, 2]))
 
     @pytest.mark.parametrize("layer", [-1, 4, 99, True, 1.0])
@@ -339,7 +339,7 @@ class TestProbeReadLayers:
 
 
 class TestLegacyKindsAndLabels:
-    """A checkpoint without slot entries: its kinds and probe labels are checked."""
+    """A checkpoint without shadow stream entries: its kinds and probe labels are checked."""
 
     @pytest.mark.parametrize(
         "overrides, match",
@@ -348,9 +348,12 @@ class TestLegacyKindsAndLabels:
             ({"adapter_kinds": ["lora", "nope"]}, "invalid entries"),
             ({"probe_label_token_ids": None}, "probe_label_token_ids is unset"),
             ({"probe_label_token_ids": [[100, 200]]}, "probe_label_token_ids length"),
-            ({"probe_label_token_ids": [None, []]}, "probe slot 1 must declare"),
+            (
+                {"probe_label_token_ids": [None, []]},
+                "probe shadow stream 1 must declare",
+            ),
             ({"probe_label_token_ids": [None, [100, -1]]}, r"must all be >= 0"),
-            ({"probe_label_token_ids": [[7], [100, 200]]}, "non-probe slot 0"),
+            ({"probe_label_token_ids": [[7], [100, 200]]}, "non-probe shadow stream 0"),
         ],
     )
     def test_bad_fields_raise(self, overrides, match):

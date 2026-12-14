@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Head modules without a model (``granite_switch.slots``).
+"""Head modules without a model (``granite_switch.shadow_streams``).
 
 CPU, configs and bare modules only. Covers:
 
-* the routing tables both models build from the slot entries;
+* the routing tables both models build from the shadow stream entries;
 * one module per head type and backend, attached to the model;
-* the probe type: its settings check, its bank, and loading a slot's weights;
+* the probe type: its settings check, its bank, and loading a shadow stream's weights;
 * the probe's HF module (its vLLM module needs CUDA: ``tests/vllm/``);
 * strict loading of head tensors on vLLM and HF.
 """
@@ -14,23 +14,26 @@ import pytest
 import torch
 from torch import nn
 
-from granite_switch.slots import (
+from granite_switch.shadow_streams import (
     HeadType,
     get_head_type,
     register_head_type,
     registry,
     routing,
-    slot_specs,
+    shadow_stream_specs,
 )
-from granite_switch.slots.checkpoint import HeadWeightLoader, check_hf_head_loading
-from granite_switch.slots.types.probe import hf_head, vllm_head
-from tests.shared.slot_plugins.buffered_head import BufferedHeadType
-from tests.shared.slot_plugins.mlp_head import MLPHeads
-from tests.unit.test_slot_entries import HIDDEN, LABELS, _config, _probe
+from granite_switch.shadow_streams.checkpoint import (
+    HeadWeightLoader,
+    check_hf_head_loading,
+)
+from granite_switch.shadow_streams.types.probe import hf_head, vllm_head
+from tests.shared.shadow_stream_plugins.buffered_head import BufferedHeadType
+from tests.shared.shadow_stream_plugins.mlp_head import MLPHeads
+from tests.unit.test_shadow_stream_entries import HIDDEN, LABELS, _config, _probe
 
 
 def _mixed():
-    """Slots: a LoRA, a probe, a LoRA, a probe, an ``mlp_head`` merge."""
+    """Shadow streams: a LoRA, a probe, a LoRA, a probe, an ``mlp_head`` merge."""
     return _config(
         [
             {"type": "lora"},
@@ -54,18 +57,20 @@ def _mixed():
 class TestRoutingTables:
     def test_heads_group_by_type(self):
         by_type = routing.head_specs(_mixed())
-        assert {t: [s.slot for s in specs] for t, specs in by_type.items()} == {
+        assert {
+            t: [s.shadow_stream for s in specs] for t, specs in by_type.items()
+        } == {
             "probe": [2, 4],
             "mlp_head": [5],
         }
 
-    def test_a_slot_finds_its_row_in_its_types_bank(self):
+    def test_a_shadow_stream_finds_its_row_in_its_types_bank(self):
         config = _mixed()
-        # 1 + head_row; 0 for base and for every slot of another type.
+        # 1 + head_row; 0 for base and for every shadow stream of another type.
         assert routing.row_lut(config, "probe").tolist() == [0, 0, 2, 0, 1, 0]
         assert routing.row_lut(config, "mlp_head").tolist() == [0, 0, 0, 0, 0, 1]
 
-    def test_only_adapter_slots_take_lora_rows(self):
+    def test_only_adapter_shadow_streams_take_lora_rows(self):
         config = _mixed()
         assert routing.lora_rows(config) == [1, 3]
         assert routing.lora_row_lut(config).tolist() == [0, 1, 0, 2, 0, 0]
@@ -77,8 +82,8 @@ class TestRoutingTables:
             None: {"probe": [4]},
             1: {"mlp_head": [5]},
         }
-        assert routing.read_slots(config, None, "probe") == [4]
-        assert routing.read_slots(config, 1, "probe") == []
+        assert routing.read_shadow_streams(config, None, "probe") == [4]
+        assert routing.read_shadow_streams(config, 1, "probe") == []
 
     def test_output_tables_and_score_width(self):
         config = _mixed()
@@ -110,22 +115,24 @@ class TestHeadModules:
         vllm = routing.build_head_modules(config, "vllm")
         assert isinstance(hf["probe"], hf_head.SwitchedProbeHead)
         assert isinstance(vllm["probe"], vllm_head.SwitchedProbeHead)
-        # 1 + max(head_row) bank rows, padded to the widest probe slot.
+        # 1 + max(head_row) bank rows, padded to the widest probe shadow stream.
         assert hf["probe"].weight.shape == vllm["probe"].weight.shape == (2, 3, HIDDEN)
         # A type without a vLLM module of its own serves its HF module.
         assert isinstance(hf["mlp_head"], MLPHeads)
         assert isinstance(vllm["mlp_head"], MLPHeads)
 
-    def test_a_legacy_probe_bank_keeps_a_row_per_slot(self):
+    def test_a_legacy_probe_bank_keeps_a_row_per_shadow_stream(self):
         legacy = _config(
             None, adapter_kinds=["probe", "lora"], probe_label_token_ids=[LABELS, None]
         )
         probe = routing.build_head_modules(legacy, "hf")["probe"]
         assert probe.weight.shape == (2, len(LABELS), HIDDEN)
 
-    def test_each_slot_is_checked_by_its_type(self):
+    def test_each_shadow_stream_is_checked_by_its_type(self):
         config = _config([_probe(0, settings={"normalize": True})])
-        with pytest.raises(ValueError, match="probe slot 1 accepts no settings"):
+        with pytest.raises(
+            ValueError, match="probe shadow stream 1 accepts no settings"
+        ):
             routing.build_head_modules(config, "hf")
 
     def test_a_type_must_build_a_module(self, monkeypatch):
@@ -158,12 +165,12 @@ class TestHeadModules:
 class TestProbe:
     @staticmethod
     def _bank_and_spec():
-        """The mixed config's probe bank, and its slot-4 probe (row 0, 2 labels)."""
+        """The mixed config's probe bank, and the probe at shadow stream 4 (row 0, 2 labels)."""
         config = _mixed()
         bank = routing.build_head_modules(config, "hf")["probe"]
-        return bank, slot_specs(config)[3]
+        return bank, shadow_stream_specs(config)[3]
 
-    def test_a_slots_weights_land_in_its_row(self):
+    def test_a_shadow_streams_weights_land_in_its_row(self):
         bank, spec = self._bank_and_spec()
         weight, bias = torch.randn(2, HIDDEN), torch.randn(2)
         get_head_type("probe").load_weights(
@@ -171,7 +178,7 @@ class TestProbe:
         )
         torch.testing.assert_close(bank.weight[0, :2].detach(), weight)
         torch.testing.assert_close(bank.bias[0, :2].detach(), bias)
-        # The padded label and the other slot's row stay zero.
+        # The padded label and the other shadow stream's row stay zero.
         assert not bank.weight[0, 2:].any() and not bank.weight[1].any()
 
     @pytest.mark.parametrize(

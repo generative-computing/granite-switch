@@ -45,8 +45,8 @@ from vllm.multimodal import MULTIMODAL_REGISTRY
 from vllm.sequence import IntermediateTensors
 
 from granite_switch.config import GraniteSwitchConfig
-from granite_switch.slots import routing as slot_routing
-from granite_switch.slots.outputs import apply_head_scores, fit_head_scores
+from granite_switch.shadow_streams import routing as shadow_stream_routing
+from granite_switch.shadow_streams.outputs import apply_head_scores, fit_head_scores
 from granite_switch.token_exchange import apply_token_exchange
 
 from .audio.processor import (
@@ -160,7 +160,7 @@ class GraniteSwitchModel(nn.Module):
             # Fused kernel metadata (bitmask-based). The strategy builds the
             # adaptation's (kernel-meta, ctx) pair: LoRA -> (FusedLoRAKernelMeta,
             # LoRAContext); SR -> (SRFusedLoRAKernelMeta, SRLoRAContext).
-            # A checkpoint whose slots are all heads has no LoRA rows and so no
+            # A checkpoint whose shadow streams are all heads has no LoRA rows and so no
             # LoRA layers: it runs the plain base projections, with no kernel
             # metadata to build.
             if config.num_lora_rows > 0:
@@ -218,80 +218,88 @@ class GraniteSwitchModel(nn.Module):
         # 4. RMS Layer norm
         self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
         # Attach heads after core attributes exist, so no plugin can replace them.
-        self._init_slots(config)
+        self._init_shadow_streams(config)
         if self._head_types:
             # Packed scores assume the ordinary sampler's row selection.
             if vllm_config.speculative_config is not None:
-                raise ValueError("Head slots do not support speculative decoding.")
+                raise ValueError(
+                    "Head shadow streams do not support speculative decoding."
+                )
             if vllm_config.parallel_config.use_ubatching:
-                raise ValueError("Head slots do not support microbatching.")
+                raise ValueError("Head shadow streams do not support microbatching.")
 
-    def _init_slots(self, config) -> None:
-        """Build the slot routing tables forward reads, and the head modules.
+    def _init_shadow_streams(self, config) -> None:
+        """Build the shadow stream routing tables forward reads, and the head modules.
 
-        One module per head type, each holding every slot of that type. Every
-        table is a buffer built once from ``config.slots``: forward never asks
+        One module per head type, each holding every shadow stream of that type. Every
+        table is a buffer built once from ``config.shadow_streams``: forward never asks
         which type it runs, and copying a list to CUDA inside forward would
         break graph capture.
         """
         if config.num_adapters > 0:
-            # Slot -> 1 + LoRA row (0 = no LoRA): a checkpoint with slot entries keeps
-            # LoRA rows for adapter slots only.
+            # Shadow stream -> 1 + LoRA row (0 = no LoRA): a checkpoint with shadow stream entries keeps
+            # LoRA rows for adapter shadow streams only.
             self.register_buffer(
-                "lora_row_lut_t", slot_routing.lora_row_lut(config), persistent=False
+                "lora_row_lut_t",
+                shadow_stream_routing.lora_row_lut(config),
+                persistent=False,
             )
-        heads = slot_routing.build_head_modules(config, "vllm")
+        heads = shadow_stream_routing.build_head_modules(config, "vllm")
         self._head_types = list(heads)
         self._head_min_widths = {
-            slot_routing.module_attr(name): max(s.num_outputs for s in specs)
-            for name, specs in slot_routing.head_specs(config).items()
+            shadow_stream_routing.module_attr(name): max(s.num_outputs for s in specs)
+            for name, specs in shadow_stream_routing.head_specs(config).items()
         }
         self._head_layer_groups: dict[int, list[tuple[str, str, str]]] = {}
         self._head_final_groups: list[tuple[str, str, str]] = []
-        self._head_width = slot_routing.max_head_outputs(config)
+        self._head_width = shadow_stream_routing.max_head_outputs(config)
         if not heads:
             return
-        # Per slot: output token ids, score columns, mode and merge weight, so
+        # Per shadow stream: output token ids, score columns, mode and merge weight, so
         # the logits rewrite gathers them with no host reads.
-        for key, table in slot_routing.head_outputs(config).items():
+        for key, table in shadow_stream_routing.head_outputs(config).items():
             self.register_buffer(f"head_out_{key}_t", table, persistent=False)
 
         self.register_buffer(
             "head_control_token_ids_t",
-            torch.tensor(slot_routing.head_control_token_ids(config), dtype=torch.long),
+            torch.tensor(
+                shadow_stream_routing.head_control_token_ids(config), dtype=torch.long
+            ),
             persistent=False,
         )
-        # Index 0 is a sentinel so a 1-based slot id indexes it directly.
+        # Index 0 is a sentinel so a 1-based shadow stream id indexes it directly.
         self.register_buffer(
-            "head_slot_mask_t", slot_routing.head_slot_mask(config), persistent=False
+            "head_shadow_stream_mask_t",
+            shadow_stream_routing.head_shadow_stream_mask(config),
+            persistent=False,
         )
 
-        # Per read layer (None = final), per head type: the type's slot ids and
-        # its slot -> 1 + row table. Store buffer names, not tensors:
+        # Per read layer (None = final), per head type: the type's shadow stream ids and
+        # its shadow stream -> 1 + row table. Store buffer names, not tensors:
         # Module.to() replaces registered buffers.
-        for layer, types in slot_routing.read_groups(config).items():
-            for name, slot_ids in types.items():
+        for layer, types in shadow_stream_routing.read_groups(config).items():
+            for name, shadow_stream_ids in types.items():
                 tag = f"{'final' if layer is None else layer}_{name}"
                 self.register_buffer(
-                    f"_head_slots_{tag}",
-                    torch.tensor(slot_ids, dtype=torch.long),
+                    f"_head_shadow_streams_{tag}",
+                    torch.tensor(shadow_stream_ids, dtype=torch.long),
                     persistent=False,
                 )
                 self.register_buffer(
                     f"_head_rows_{tag}",
-                    slot_routing.row_lut(config, name),
+                    shadow_stream_routing.row_lut(config, name),
                     persistent=False,
                 )
                 group = (
-                    slot_routing.module_attr(name),
-                    f"_head_slots_{tag}",
+                    shadow_stream_routing.module_attr(name),
+                    f"_head_shadow_streams_{tag}",
                     f"_head_rows_{tag}",
                 )
                 if layer is None:
                     self._head_final_groups.append(group)
                 else:
                     self._head_layer_groups.setdefault(layer, []).append(group)
-        slot_routing.attach_head_modules(self, heads)
+        shadow_stream_routing.attach_head_modules(self, heads)
 
     def get_input_embeddings(self, input_ids: torch.Tensor) -> torch.Tensor:
         return self.embed_tokens(input_ids)
@@ -419,8 +427,8 @@ class GraniteSwitchModel(nn.Module):
         # there).
         if self.switch is not None:
             lora_indices, head_indices = self.switch.split_indices(adapter_indices)
-            # The LoRA tensors are indexed by row, not by slot: a checkpoint
-            # with slot entries keeps rows for adapter slots only. Everything
+            # The LoRA tensors are indexed by row, not by shadow stream: a checkpoint
+            # with shadow stream entries keeps rows for adapter shadow streams only. Everything
             # downstream (kernel metadata, layer reads, the SR merge) only tells
             # "no LoRA" (0) from "a LoRA" (> 0) apart from the kernel's own
             # remap, so it runs on rows from here on.
@@ -430,7 +438,7 @@ class GraniteSwitchModel(nn.Module):
             head_indices = torch.zeros_like(adapter_indices)
 
         # A head reads only at its marker itself, not at tokens that inherit its
-        # slot afterwards. Later PP ranks have no input ids, so they
+        # shadow stream afterwards. Later PP ranks have no input ids, so they
         # receive the marker-only indices from the first rank.
         if self._head_types:
             if not get_pp_group().is_first_rank:
@@ -474,7 +482,7 @@ class GraniteSwitchModel(nn.Module):
         # threads (hidden_states, residual); SR re-stacks to [2M,H] rank-locally
         # in enter_decoder_stack and collapses it in exit_decoder_stack. All
         # per-forward metadata (kernel meta + hiding masks) is on the shared ctx.
-        # Probe slots reading an intermediate layer are scored as soon as
+        # Probe shadow streams reading an intermediate layer are scored as soon as
         # that layer runs; only the small score tensor is carried forward.
         if self._head_types:
             if get_pp_group().is_first_rank:
@@ -507,14 +515,14 @@ class GraniteSwitchModel(nn.Module):
                 state, lora_indices, self.norm, self.config
             )
 
-            # Pack scores and slot ids onto the hidden states so vLLM's own
+            # Pack scores and shadow stream ids onto the hidden states so vLLM's own
             # logits_indices gather selects them; compute_logits unpacks them.
             if self._head_types:
-                head_scores, head_slot = self._compute_head_outputs(
+                head_scores, head_shadow_stream = self._compute_head_outputs(
                     hidden_states, head_indices, head_scores
                 )
                 hidden_states = torch.cat(
-                    [hidden_states, head_scores, head_slot.unsqueeze(-1)],
+                    [hidden_states, head_scores, head_shadow_stream.unsqueeze(-1)],
                     dim=-1,
                 )
 
@@ -543,15 +551,15 @@ class GraniteSwitchModel(nn.Module):
     ) -> torch.Tensor:
         """Write one (head type, read layer) group's scores, read from ``hidden``.
 
-        ``group`` names the type's module and two buffers: the group's slot ids
-        and the type's slot -> 1 + row table. The module runs on every token,
+        ``group`` names the type's module and two buffers: the group's shadow stream ids
+        and the type's shadow stream -> 1 + row table. The module runs on every token,
         branch-free (CUDA-graph safe); tokens outside the group keep their
         scores. A module may return any float dtype and extra columns: its
         scores are cast to the score buffer's dtype and fitted to its width,
         so they pack onto the hidden state unchanged.
         """
-        module_name, slots_name, rows_name = group
-        in_group = torch.isin(head_indices, getattr(self, slots_name))
+        module_name, shadow_streams_name, rows_name = group
+        in_group = torch.isin(head_indices, getattr(self, shadow_streams_name))
         rows = getattr(self, rows_name)[head_indices]
         rows = torch.where(in_group, rows, torch.zeros_like(rows))
         scores = fit_head_scores(
@@ -569,19 +577,19 @@ class GraniteSwitchModel(nn.Module):
         head_indices: torch.Tensor,
         head_scores: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Add final-layer scores and return per-token (scores, slot ids).
+        """Add final-layer scores and return per-token (scores, shadow stream ids).
 
         ``head_indices`` is nonzero only at this forward's marker tokens,
         computed on the first PP rank and passed unchanged between stages.
         A head marker belongs last in its request; one placed anywhere else is
         not rejected, and its scores land on a row the sampler does not read.
         """
-        head_slot = head_indices.to(final_hidden_states.dtype)
+        head_shadow_stream = head_indices.to(final_hidden_states.dtype)
         for group in self._head_final_groups:
             head_scores = self._score_group(
                 group, final_hidden_states, head_indices, head_scores
             )
-        return head_scores, head_slot
+        return head_scores, head_shadow_stream
 
 
 @MULTIMODAL_REGISTRY.register_processor(
@@ -789,54 +797,54 @@ class GraniteSwitchForCausalLM(
         have to act where adapter_indices and hidden_states still share the
         same token dimension.
 
-        Head-slot exit: with head slots the hidden states carry packed
-        (scores, slot id) columns; split them off, run the LM head on the
+        Head shadow stream exit: with head shadow streams the hidden states carry packed
+        (scores, shadow stream id) columns; split them off, run the LM head on the
         real hidden state, then write each head marker's scores into its row
-        by its slot's output mode (select / merge, granite_switch.slots).
+        by its shadow stream's output mode (select / merge, granite_switch.shadow_streams).
         Other rows keep their LM logits.
         """
         if self.model._head_types:
             hidden_size = self.config.hidden_size
             real_hidden = hidden_states[:, :hidden_size]
             head_scores = hidden_states[:, hidden_size:-1]
-            slot = hidden_states[:, -1]
+            shadow_stream = hidden_states[:, -1]
         else:
             real_hidden = hidden_states
-            head_scores = slot = None
+            head_scores = shadow_stream = None
         logits = self.logits_processor(self.lm_head, real_hidden)
-        return self._apply_head_scores(logits, head_scores, slot)
+        return self._apply_head_scores(logits, head_scores, shadow_stream)
 
     def _apply_head_scores(
         self,
         logits: torch.Tensor | None,
         scores: torch.Tensor | None,
-        slot: torch.Tensor | None,
+        shadow_stream: torch.Tensor | None,
     ) -> torch.Tensor | None:
         """Write head markers' scores into their logits rows.
 
-        Rows are classified by the head-slot mask, not just ``slot > 0``: vLLM's
-        profiling sampler run feeds random hidden states, so the packed slot
-        column can land on a LoRA slot, which has no head output, or out of
+        Rows are classified by the head shadow stream mask, not just ``shadow_stream > 0``: vLLM's
+        profiling sampler run feeds random hidden states, so the packed shadow stream
+        column can land on a LoRA shadow stream, which has no head output, or out of
         range. Such a row maps to the sentinel 0 and is left as it was.
 
-        Branch-free, with no host reads (see ``slots.outputs``): every row
-        gathers its slot's output from tables built at load time.
+        Branch-free, with no host reads (see ``shadow_streams.outputs``): every row
+        gathers its shadow stream's output from tables built at load time.
         """
-        if logits is None or scores is None or slot is None:
+        if logits is None or scores is None or shadow_stream is None:
             return logits
 
         model = self.model
-        slot_mask = model.head_slot_mask_t
-        num_slots = slot_mask.shape[0] - 1
-        slot_int = slot.round().long()
-        safe_idx = slot_int.clamp(min=0, max=num_slots)
-        is_head = (slot_int == safe_idx) & slot_mask[safe_idx]
-        slots = torch.where(is_head, safe_idx, torch.zeros_like(safe_idx))
+        shadow_stream_mask = model.head_shadow_stream_mask_t
+        num_shadow_streams = shadow_stream_mask.shape[0] - 1
+        shadow_stream_int = shadow_stream.round().long()
+        safe_idx = shadow_stream_int.clamp(min=0, max=num_shadow_streams)
+        is_head = (shadow_stream_int == safe_idx) & shadow_stream_mask[safe_idx]
+        shadow_streams = torch.where(is_head, safe_idx, torch.zeros_like(safe_idx))
         tables = {
             key: getattr(model, f"head_out_{key}_t")
             for key in ("ids", "cols", "select", "merge", "weight")
         }
-        return apply_head_scores(logits, slots, scores, tables)
+        return apply_head_scores(logits, shadow_streams, scores, tables)
 
     def sample(
         self,

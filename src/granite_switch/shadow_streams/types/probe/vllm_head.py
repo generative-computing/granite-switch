@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The probe type's vLLM module: linear heads in one bank, ``scores = W h + b``.
 
-One bank row per probe slot. The model calls the module at the layer a probe
+One bank row per probe shadow stream. The model calls the module at the layer a probe
 reads (the final normalized state by default), on every token of the step
 (branch-free, so it runs inside CUDA graphs); tokens that are not probe markers
 carry row 0. The bank is replicated on every tensor-parallel rank.
@@ -16,19 +16,19 @@ class SwitchedProbeHead(nn.Module):
 
     Compile-safe, on the flat ``[total_tokens, hidden_size]`` layout vLLM's
     scheduler produces. Row ``0`` = no probe here (zero scores); ``1+``
-    selects that bank row's head (``1 + head_row`` of the slot).
+    selects that bank row's head (``1 + head_row`` of the shadow stream).
 
     The weight bank is stacked ``[num_rows, ...]`` and indexed by ``(row - 1)``.
 
     Args:
         hidden_size: Input feature dimension (the model hidden size).
-        num_rows: Bank rows: ``1 + max(head_row)`` over the probe slots, or
-            ``num_adapters`` for a checkpoint without slot entries, which
-            kept one row per slot.
-        max_num_labels: Padded label width of the bank (``max`` over the per-slot
-            label counts). Keeping this uniform is what lets every slot's head
-            run as one matmul. Slots with fewer labels leave their extra
-            rows zero. The verdict exit slices each slot back to its real label
+        num_rows: Bank rows: ``1 + max(head_row)`` over the probe shadow streams, or
+            ``num_adapters`` for a checkpoint without shadow stream entries, which
+            kept one row per shadow stream.
+        max_num_labels: Padded label width of the bank (``max`` over the per shadow stream
+            label counts). Keeping this uniform is what lets every shadow stream's head
+            run as one matmul. Shadow streams with fewer labels leave their extra
+            rows zero. The verdict exit slices each shadow stream back to its real label
             count.
     """
 
@@ -48,8 +48,8 @@ class SwitchedProbeHead(nn.Module):
         #   bias:   [num_rows, max_num_labels]
         #
         # A frozen inference bank whose real values are copied in from a trained
-        # head at compose time. Zero value for both an unloaded slot's row and a
-        # loaded slot's pad rows (label counts below max_num_labels).
+        # head at compose time. Zero value for both an unloaded shadow stream's row and a
+        # loaded shadow stream's pad rows (label counts below max_num_labels).
         self.weight = nn.Parameter(torch.zeros(num_rows, max_num_labels, hidden_size))
         self.bias = nn.Parameter(torch.zeros(num_rows, max_num_labels))
 
@@ -71,11 +71,11 @@ class SwitchedProbeHead(nn.Module):
             Logits [total_tokens, num_labels]. Positions with index 0 are zero.
         """
         is_probe = head_indices > 0  # [total_tokens]
-        slot = (head_indices - 1).clamp_min(0)  # [total_tokens]; base -> row 0
+        shadow_stream = (head_indices - 1).clamp_min(0)  # [total_tokens]; base -> row 0
 
-        # Every slot's head on every token as one matmul ([T, H] x [H, S*L]),
-        # then each token keeps its own slot's L scores. The bank is a few
-        # labels per slot, so this costs no more than one head per token and,
+        # Every shadow stream's head on every token as one matmul ([T, H] x [H, S*L]),
+        # then each token keeps its own shadow stream's L scores. The bank is a few
+        # labels per shadow stream, so this costs no more than one head per token and,
         # unlike gathering a weight copy per token ([T, L, H]), allocates
         # nothing that grows with the hidden size.
         #
@@ -86,12 +86,14 @@ class SwitchedProbeHead(nn.Module):
         # final norm into the head and skip the activation's own bf16
         # rounding, so a compiled head would score a different input than
         # the one it serves.
-        num_slots, num_labels, hidden = self.weight.shape
-        weight = self.weight.reshape(num_slots * num_labels, hidden)
+        num_shadow_streams, num_labels, hidden = self.weight.shape
+        weight = self.weight.reshape(num_shadow_streams * num_labels, hidden)
         all_scores = torch.mm(x, weight.t(), out_dtype=torch.float32)
-        all_scores = all_scores.view(-1, num_slots, num_labels)
-        index = slot.view(-1, 1, 1).expand(-1, 1, num_labels)
-        logits = all_scores.gather(1, index).squeeze(1) + self.bias[slot].float()
+        all_scores = all_scores.view(-1, num_shadow_streams, num_labels)
+        index = shadow_stream.view(-1, 1, 1).expand(-1, 1, num_labels)
+        logits = (
+            all_scores.gather(1, index).squeeze(1) + self.bias[shadow_stream].float()
+        )
 
         # Zero out base positions.
         logits = logits * is_probe.unsqueeze(-1).to(logits.dtype)

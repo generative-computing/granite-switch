@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``mlp_head``: a two-layer MLP over the read state, one per slot.
+"""``mlp_head``: a two-layer MLP over the read state, one per shadow stream.
 
-An example head type, written only against the slot API
-(:mod:`granite_switch.slots`) and living outside the package: adding it
-changes no Granite Switch file. A slot of this type ships::
+An example head type, written only against the shadow stream API
+(:mod:`granite_switch.shadow_streams`) and living outside the package: adding it
+changes no Granite Switch file. A shadow stream of this type ships::
 
     settings: {"width": 32}            # the MLP's hidden width
     weights:  mlp_head.safetensors     # w1 [width, hidden], w2 [n, width]
@@ -16,7 +16,7 @@ branches, so the one module serves HF and vLLM (the default ``vllm_module``).
 import torch
 from torch import nn
 
-from granite_switch.slots import HeadType, register_head_type
+from granite_switch.shadow_streams import HeadType, register_head_type
 
 MLP_HEAD_FILE = "mlp_head.safetensors"
 
@@ -25,11 +25,11 @@ class MLPHeads(nn.Module):
     """``scores = w2[row] @ gelu(w1[row] @ h)`` at each token, by its row.
 
     Banks ``w1 [rows, width, hidden]`` and ``w2 [rows, outputs, width]``, padded
-    to the widest slot (padding is zero, so it adds nothing). ``rows`` holds
+    to the widest shadow stream (padding is zero, so it adds nothing). ``rows`` holds
     ``1 + head_row`` per token, 0 for "not this type's marker" (score 0).
 
     Every token is scored against the whole bank, then each keeps its own
-    row: the bank is small (one row per slot), so this costs little and needs
+    row: the bank is small (one row per shadow stream), so this costs little and needs
     neither a branch nor a per-token copy of the weights.
     """
 
@@ -57,12 +57,12 @@ class MLPHeadType(HeadType):
         unknown = set(spec.settings) - {"width"}
         if unknown:
             raise ValueError(
-                f"mlp_head slot {spec.slot} has unknown settings: {sorted(unknown)}."
+                f"mlp_head shadow stream {spec.shadow_stream} has unknown settings: {sorted(unknown)}."
             )
         width = spec.settings.get("width")
         if not isinstance(width, int) or isinstance(width, bool) or width <= 0:
             raise ValueError(
-                f"mlp_head slot {spec.slot} needs settings.width, a positive int; "
+                f"mlp_head shadow stream {spec.shadow_stream} needs settings.width, a positive int; "
                 f"got {width!r}."
             )
 

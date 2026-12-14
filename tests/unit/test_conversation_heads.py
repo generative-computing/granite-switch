@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Head turns: a head asks about the conversation; it is not a turn in it.
 
-A head slot reads the hidden state at its marker, the prompt's last token,
+A head shadow stream reads the hidden state at its marker, the prompt's last token,
 and emits one token. Its prompt is built like any other turn's, so under
 ``PRESERVE_MIXED_HISTORY`` it appends to the kept ids. Recording it differs:
 kept as ids, its marker would stay inside every later prompt, where it routes
-the tokens after it through the head's slot. So its verdict joins the
+the tokens after it through the head's shadow stream. So its verdict joins the
 transcript as text, never as kept ids. These run on CPU against the real chat
 template (``tests/shared/conversation_stubs``).
 """

@@ -131,8 +131,8 @@ def make_stub_tokenizer(adapters, chatml=False):
 
     Args:
         adapters: list of ``(name, technology, invocation_text)``. ``technology``
-            is ``"alora"``, ``"lora"``, or a head slot's type (e.g. ``"probe"``),
-            which makes it a head slot; ``invocation_text`` is used for alora only.
+            is ``"alora"``, ``"lora"``, or a head shadow stream's type (e.g. ``"probe"``),
+            which makes it a head shadow stream; ``invocation_text`` is used for alora only.
         chatml: use the ChatML fixture instead of the role-marker one.
     """
     name = "granite_chatml_template.jinja" if chatml else "granite_chat_template.jinja"
@@ -167,8 +167,8 @@ def make_stub_tokenizer(adapters, chatml=False):
 class StubConfig:
     """Stand-in for GraniteSwitchConfig, for the guards.
 
-    ``adapter_names`` and ``adapter_kinds`` (one per slot, ``"lora"`` for an
-    adapter) tell ``Conversation`` which slots are heads.
+    ``adapter_names`` and ``adapter_kinds`` (one per shadow stream, ``"lora"`` for an
+    adapter) tell ``Conversation`` which shadow streams are heads.
     """
 
     def __init__(

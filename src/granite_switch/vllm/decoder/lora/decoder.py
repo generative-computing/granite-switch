@@ -61,8 +61,8 @@ class GraniteLoRAEmbeddedAttention(nn.Module):
         cache_config = vllm_config.cache_config
         quant_config = vllm_config.quant_config
 
-        # One LoRA row per LoRA slot (config.num_lora_rows); the model maps each
-        # token's slot to its row before the layers run.
+        # One LoRA row per LoRA shadow stream (config.num_lora_rows); the model maps each
+        # token's shadow stream to its row before the layers run.
         num_adapters = config.num_lora_rows
         max_lora_rank = max(config.adapter_ranks) if config.adapter_ranks else 0
 

@@ -28,9 +28,9 @@ from transformers.models.granitemoehybrid.modeling_granitemoehybrid import (
 from transformers.utils import logging
 
 from granite_switch.config import GraniteSwitchConfig
-from granite_switch.slots import routing as slot_routing
-from granite_switch.slots.checkpoint import check_hf_head_loading
-from granite_switch.slots.outputs import apply_head_scores, fit_head_scores
+from granite_switch.shadow_streams import routing as shadow_stream_routing
+from granite_switch.shadow_streams.checkpoint import check_hf_head_loading
+from granite_switch.shadow_streams.outputs import apply_head_scores, fit_head_scores
 
 from .core.lora import (
     GraniteLoRAEmbeddedAttention,
@@ -421,25 +421,25 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
             self.switch = None
             self.adapter_token_ids = None
 
-        # Head slots (granite_switch.slots): one module per head type, each
-        # holding every slot of that type. A head slot shares the adapter
+        # Head shadow streams (granite_switch.shadow_streams): one module per head type, each
+        # holding every shadow stream of that type. A head shadow stream shares the adapter
         # index/token machinery; the switch's split_indices() routes its
         # positions away from the LoRA path (so LoRA no-ops there) and to its
-        # head. Each head reads its slot's layer (the final post-norm state by
-        # default) at the slot's marker.
-        heads = slot_routing.build_head_modules(config, "hf")
+        # head. Each head reads its shadow stream's layer (the final post-norm state by
+        # default) at the shadow stream's marker.
+        heads = shadow_stream_routing.build_head_modules(config, "hf")
         self._head_types = list(heads)
         self._head_min_widths = {
             name: max(s.num_outputs for s in specs)
-            for name, specs in slot_routing.head_specs(config).items()
+            for name, specs in shadow_stream_routing.head_specs(config).items()
         }
         # Read from the config once: the score-row width, and per read layer
         # (None = final) the head types that read it, with their modules'
         # attributes.
-        self._head_width = slot_routing.max_head_outputs(config)
+        self._head_width = shadow_stream_routing.max_head_outputs(config)
         self._head_reads = {
-            layer: [(name, slot_routing.module_attr(name)) for name in types]
-            for layer, types in slot_routing.read_groups(config).items()
+            layer: [(name, shadow_stream_routing.module_attr(name)) for name in types]
+            for layer, types in shadow_stream_routing.read_groups(config).items()
         }
 
         # Decoder layers
@@ -475,9 +475,9 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
             self.rotary_emb = None
 
         self.gradient_checkpointing = False
-        self._slot_tables = {}
+        self._shadow_stream_tables = {}
         self._last_head_scores = None
-        slot_routing.attach_head_modules(self, heads)
+        shadow_stream_routing.attach_head_modules(self, heads)
 
         # Initialize weights
         self.post_init()
@@ -489,16 +489,16 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
             for layer in self.layers:
                 nn.init.zeros_(layer.cross_stream.base_layer.weight)
 
-    def _slot_table(self, build, device, *args):
+    def _shadow_stream_table(self, build, device, *args):
         """``build(config, *args)`` on ``device``, cached: a routing table.
 
-        ``build`` is a :mod:`granite_switch.slots.routing` function returning
+        ``build`` is a :mod:`granite_switch.shadow_streams.routing` function returning
         a tensor, a dict of tensors, or a list of ids. The table is built
         on first use rather than in ``__init__`` (from_pretrained builds the
         model on the meta device), and kept off the state dict: an old
         checkpoint has no such tensor to load.
         """
-        cache = self.__dict__.setdefault("_slot_tables", {})
+        cache = self.__dict__.setdefault("_shadow_stream_tables", {})
         key = (build.__name__, args, device)
         if key not in cache:
             table = build(self.config, *args)
@@ -512,9 +512,9 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
         return cache[key]
 
     def _locate_head_markers(self, input_ids, head_indices):
-        """``(rows, pos, slots)`` of this forward's head-slot markers, or None.
+        """``(rows, pos, shadow_streams)`` of this forward's head shadow stream markers, or None.
 
-        A head slot fires at its control token and writes its output into that
+        A head shadow stream fires at its control token and writes its output into that
         position's logits. Placing the marker last is the caller's job (the chat
         template and ``Conversation`` do): a marker anywhere else is scored at
         its own position, which generation does not read.
@@ -524,11 +524,11 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
         if input_ids is None:
             if bool((head_indices > 0).any()):
                 raise RuntimeError(
-                    "Head-slot requests need input_ids, not inputs_embeds."
+                    "Head shadow stream requests need input_ids, not inputs_embeds."
                 )
             return None
-        marker_ids = self._slot_table(
-            slot_routing.head_control_token_ids, input_ids.device
+        marker_ids = self._shadow_stream_table(
+            shadow_stream_routing.head_control_token_ids, input_ids.device
         )
         rows, pos = torch.isin(input_ids, marker_ids).nonzero(as_tuple=True)
         if rows.numel() == 0:
@@ -538,24 +538,31 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
     def _score_heads(self, layer, hidden, markers, scores):
         """Run every head type that reads ``layer`` (None = final) on its markers.
 
-        ``scores[i]`` is filled for each marker ``i`` whose slot reads ``layer``.
+        ``scores[i]`` is filled for each marker ``i`` whose shadow stream reads ``layer``.
         A module may return any float dtype and extra columns: its scores are
         cast to ``scores``' dtype and cut to its width.
         """
         reads = self._head_reads.get(layer)
         if not reads:
             return
-        rows, pos, slots = markers
+        rows, pos, shadow_streams = markers
         for name, attr in reads:
-            type_slots = self._slot_table(
-                slot_routing.read_slots, slots.device, layer, name
+            type_shadow_streams = self._shadow_stream_table(
+                shadow_stream_routing.read_shadow_streams,
+                shadow_streams.device,
+                layer,
+                name,
             )
-            sel = torch.isin(slots, type_slots)
+            sel = torch.isin(shadow_streams, type_shadow_streams)
             if not bool(sel.any()):
                 continue
             idx = sel.nonzero(as_tuple=True)[0]
-            lut = self._slot_table(slot_routing.row_lut, slots.device, name)
-            out = getattr(self, attr)(hidden[rows[idx], pos[idx]], lut[slots[idx]])
+            lut = self._shadow_stream_table(
+                shadow_stream_routing.row_lut, shadow_streams.device, name
+            )
+            out = getattr(self, attr)(
+                hidden[rows[idx], pos[idx]], lut[shadow_streams[idx]]
+            )
             scores[idx] = fit_head_scores(
                 out, idx.shape[0], self._head_min_widths[name], scores, name
             )
@@ -691,10 +698,10 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
         # there).
         if self.switch is not None:
             lora_indices, head_indices = self.switch.split_indices(adapter_indices)
-            # The LoRA layers index their tensors by row, not by slot: a
-            # checkpoint with slot entries keeps rows for adapter slots only.
-            lora_rows = self._slot_table(
-                slot_routing.lora_row_lut, lora_indices.device
+            # The LoRA layers index their tensors by row, not by shadow stream: a
+            # checkpoint with shadow stream entries keeps rows for adapter shadow streams only.
+            lora_rows = self._shadow_stream_table(
+                shadow_stream_routing.lora_row_lut, lora_indices.device
             )[lora_indices]
         else:
             lora_indices = adapter_indices
@@ -734,7 +741,7 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
         all_hidden_states = () if output_hidden_states else None
         all_self_attns = () if output_attentions else None
 
-        # Resolve head-slot markers before the decoder runs, so each read layer
+        # Resolve head shadow stream markers before the decoder runs, so each read layer
         # scores only its marker rows as it produces them.
         markers = self._locate_head_markers(input_ids, head_indices)
         self._last_head_scores = None
@@ -779,8 +786,14 @@ class GraniteSwitchModel(GraniteSwitchPreTrainedModel):
 
         if markers is not None:
             self._score_heads(None, hidden_states, markers, head_scores)
-            rows, pos, slots = markers
-            self._last_head_scores = (rows, pos, head_scores, slots, seq_length)
+            rows, pos, shadow_streams = markers
+            self._last_head_scores = (
+                rows,
+                pos,
+                head_scores,
+                shadow_streams,
+                seq_length,
+            )
 
         if not return_dict:
             return tuple(
@@ -912,7 +925,7 @@ class GraniteSwitchForCausalLM(GraniteSwitchPreTrainedModel, GenerationMixin):
         logits = self.lm_head(hidden_states[:, slice_indices, :])
         logits = logits / self.config.logits_scaling
 
-        # Head-slot exit: each head marker's row takes the head's scores
+        # Head shadow stream exit: each head marker's row takes the head's scores
         # (select: they replace the row; merge: they are added to it).
         logits = self._apply_head_scores(logits)
 
@@ -936,13 +949,13 @@ class GraniteSwitchForCausalLM(GraniteSwitchPreTrainedModel, GenerationMixin):
     def _apply_head_scores(self, logits: torch.Tensor) -> torch.Tensor:
         """Write each head marker's scores into its logits row.
 
-        The output mode and token ids come from the slot's entry
-        (``config.slots``); see :mod:`granite_switch.slots.outputs`.
+        The output mode and token ids come from the shadow stream's entry
+        (``config.shadow_streams``); see :mod:`granite_switch.shadow_streams.outputs`.
         """
         pending = getattr(self.model, "_last_head_scores", None)
         if pending is None:
             return logits
-        rows, pos, scores, slots, seq_length = pending
+        rows, pos, scores, shadow_streams, seq_length = pending
 
         # logits keeps the last logits.shape[1] positions (logits_to_keep). A
         # marker before them, such as one that is not its prompt's last token
@@ -950,16 +963,18 @@ class GraniteSwitchForCausalLM(GraniteSwitchPreTrainedModel, GenerationMixin):
         cols = pos - (seq_length - logits.shape[1])
         kept = cols >= 0
         if not bool(kept.all()):
-            rows, cols, scores, slots = (
+            rows, cols, scores, shadow_streams = (
                 rows[kept],
                 cols[kept],
                 scores[kept],
-                slots[kept],
+                shadow_streams[kept],
             )
         flat = logits.view(-1, logits.shape[-1])
         index = rows * logits.shape[1] + cols
-        tables = self.model._slot_table(slot_routing.head_outputs, logits.device)
+        tables = self.model._shadow_stream_table(
+            shadow_stream_routing.head_outputs, logits.device
+        )
         flat[index] = apply_head_scores(
-            flat[index], slots.to(torch.long), scores, tables
+            flat[index], shadow_streams.to(torch.long), scores, tables
         )
         return logits

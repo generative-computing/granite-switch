@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Slot entries without a model (``granite_switch.slots``).
+"""Shadow stream entries without a model (``granite_switch.shadow_streams``).
 
 CPU, configs only. Covers:
 
 * the registry (built-in probe, plugins by entry point, refused names, the
   defaults a head type inherits);
-* slot entries: validation and refusals, and the legacy entries rebuilt from
+* shadow stream entries: validation and refusals, and the legacy entries rebuilt from
   the legacy probe fields;
 * the two output modes, ``select`` and ``merge``.
 """
@@ -14,25 +14,25 @@ import pytest
 import torch
 
 from granite_switch.config import GraniteSwitchConfig
-from granite_switch.slots import (
+from granite_switch.shadow_streams import (
     HeadType,
     get_head_type,
     head_type_names,
     register_head_type,
-    slot_specs,
+    shadow_stream_specs,
 )
-from granite_switch.slots import routing as slot_routing
-from granite_switch.slots.outputs import apply_head_scores, output_tables
-from granite_switch.slots.registry import _REGISTRY
-from granite_switch.slots.spec import parse_entries
-from tests.shared.slot_plugins.mlp_head import MLP_HEAD_FILE
+from granite_switch.shadow_streams import routing as shadow_stream_routing
+from granite_switch.shadow_streams.outputs import apply_head_scores, output_tables
+from granite_switch.shadow_streams.registry import _REGISTRY
+from granite_switch.shadow_streams.spec import parse_entries
+from tests.shared.shadow_stream_plugins.mlp_head import MLP_HEAD_FILE
 
 LABELS = [100, 200]
 HIDDEN = 64
 
 
 def _probe(row, labels=LABELS, **extra):
-    """A probe slot's entry, selecting over ``labels``."""
+    """A probe shadow stream's entry, selecting over ``labels``."""
     return {
         "type": "probe",
         "head_row": row,
@@ -41,13 +41,13 @@ def _probe(row, labels=LABELS, **extra):
     }
 
 
-def _config(slots, **extra):
+def _config(shadow_streams, **extra):
     """A config for the entry tests; no model is built from it.
 
-    ``slots=None`` is a checkpoint composed before slot entries: pass its
+    ``shadow_streams=None`` is a checkpoint composed before shadow stream entries: pass its
     ``adapter_kinds`` and probe fields in ``extra``.
     """
-    n = len(slots if slots is not None else extra["adapter_kinds"])
+    n = len(shadow_streams if shadow_streams is not None else extra["adapter_kinds"])
     return GraniteSwitchConfig(
         vocab_size=300,
         hidden_size=HIDDEN,
@@ -62,7 +62,7 @@ def _config(slots, **extra):
         adapter_names=[f"s{i + 1}" for i in range(n)],
         max_lora_rank=4,
         adapter_ranks=[4] * n,
-        slots=slots,
+        shadow_streams=shadow_streams,
         **extra,
     )
 
@@ -76,7 +76,9 @@ class TestRegistry:
         assert get_head_type("probe").weights_file == "probe_head.safetensors"
 
     def test_unknown_type_names_the_known_ones(self):
-        with pytest.raises(ValueError, match="Unknown slot type 'nope'.*'probe'"):
+        with pytest.raises(
+            ValueError, match="Unknown shadow stream type 'nope'.*'probe'"
+        ):
             get_head_type("nope")
 
     @pytest.mark.parametrize(
@@ -107,7 +109,7 @@ class TestRegistry:
     @staticmethod
     def _install(monkeypatch, entry_points):
         """Stand in for the installed entry points; returns the lookups made."""
-        from granite_switch.slots import registry
+        from granite_switch.shadow_streams import registry
 
         seen = []
 
@@ -140,7 +142,7 @@ class TestRegistry:
         try:
             assert isinstance(get_head_type("ep_type"), EntryPointType)
             # Only the entry point for the name asked is looked up.
-            assert seen == [("granite_switch.slots", "ep_type")]
+            assert seen == [("granite_switch.shadow_streams", "ep_type")]
         finally:
             _REGISTRY.pop("ep_type", None)
 
@@ -222,9 +224,9 @@ class TestRegistry:
 
 
 # --------------------------------------------------------------------------- #
-# Slot entries
+# Shadow stream entries
 # --------------------------------------------------------------------------- #
-class TestSlotEntries:
+class TestShadowStreamEntries:
     def test_parses_lora_and_head_entries(self):
         specs = parse_entries(
             [
@@ -235,7 +237,7 @@ class TestSlotEntries:
         )
         assert [s.is_head for s in specs] == [False, True]
         head = specs[1]
-        assert (head.slot, head.read_layer, head.head_row) == (2, 1, 0)
+        assert (head.shadow_stream, head.read_layer, head.head_row) == (2, 1, 0)
         assert (head.mode, head.token_ids, head.weight) == ("select", (100, 200), 1.0)
         assert head.settings == {"k": 2}
 
@@ -243,7 +245,7 @@ class TestSlotEntries:
         "entry, message",
         [
             ({"read_layer": 1}, "must be a dict with a type"),
-            ({"type": "lora", "head_row": 0}, "LoRA slot; it takes no"),
+            ({"type": "lora", "head_row": 0}, "LoRA shadow stream; it takes no"),
             ({**_probe(0), "output": {"mode": "add", "token_ids": [1]}}, "output.mode"),
             ({**_probe(0), "output": {"token_ids": []}}, "token_ids must be non-empty"),
             (
@@ -287,8 +289,8 @@ class TestSlotEntries:
         ],
     )
     def test_refuses_fields_it_does_not_know(self, entry, field):
-        # A field from a newer version would change what the slot computes;
-        # skipping it would run the slot as something else, with no error.
+        # A field from a newer version would change what the shadow stream computes;
+        # skipping it would run the shadow stream as something else, with no error.
         with pytest.raises(ValueError, match=f"doesn't know: \\['{field}'\\]"):
             parse_entries([entry], 1)
 
@@ -311,32 +313,32 @@ class TestSlotEntries:
         # is never reached, so the head would silently score nothing.
         config = _config([{"type": "lora"}, head])  # 2 decoder layers
         with pytest.raises(ValueError, match=r"has decoder layers 0\.\.1"):
-            slot_specs(config)
+            shadow_stream_specs(config)
 
-    def test_one_entry_per_slot(self):
-        with pytest.raises(ValueError, match="one entry per slot"):
+    def test_one_entry_per_shadow_stream(self):
+        with pytest.raises(ValueError, match="one entry per shadow stream"):
             parse_entries([{"type": "lora"}], 2)
 
     def test_head_rows_are_distinct_per_type(self):
         with pytest.raises(ValueError, match="share a head_row"):
-            slot_specs(_config([_probe(0), _probe(0)]))
+            shadow_stream_specs(_config([_probe(0), _probe(0)]))
 
     def test_config_round_trips(self, tmp_path):
-        slots = [{"type": "lora"}, _probe(0, read_layer=1)]
-        config = _config(slots)
+        shadow_streams = [{"type": "lora"}, _probe(0, read_layer=1)]
+        config = _config(shadow_streams)
         config.save_pretrained(tmp_path)
         loaded = GraniteSwitchConfig.from_pretrained(tmp_path)
-        assert loaded.slots == slots
-        assert slot_specs(loaded) == slot_specs(config)
+        assert loaded.shadow_streams == shadow_streams
+        assert shadow_stream_specs(loaded) == shadow_stream_specs(config)
 
-    def test_kinds_and_probe_fields_follow_the_slots(self):
+    def test_kinds_and_probe_fields_follow_the_shadow_streams(self):
         config = _config([{"type": "lora"}, _probe(0, read_layer=1)])
         assert config.adapter_kinds == ["lora", "probe"]
         assert config.probe_label_token_ids == [None, LABELS]
         assert config.probe_read_layers == [None, 1]
-        assert slot_routing.head_control_token_ids(config) == [251]
+        assert shadow_stream_routing.head_control_token_ids(config) == [251]
 
-    def test_the_slots_replace_stale_probe_fields(self):
+    def test_the_shadow_streams_replace_stale_probe_fields(self):
         """The entries are what the model reads: older copies are rewritten."""
         config = _config(
             [{"type": "lora"}, _probe(0, read_layer=1)],
@@ -346,8 +348,8 @@ class TestSlotEntries:
         assert config.probe_label_token_ids == [None, LABELS]
         assert config.probe_read_layers == [None, 1]
 
-    def test_adapter_kinds_must_agree_with_the_slots(self):
-        with pytest.raises(ValueError, match="disagree with the slot entries"):
+    def test_adapter_kinds_must_agree_with_the_shadow_streams(self):
+        with pytest.raises(ValueError, match="disagree with the shadow stream entries"):
             _config([{"type": "lora"}, _probe(0)], adapter_kinds=["lora", "lora"])
 
     def test_legacy_fields_rebuild_the_same_entries(self):
@@ -358,31 +360,31 @@ class TestSlotEntries:
             probe_label_token_ids=[None, LABELS],
             probe_read_layers=[None, 1],
         )
-        assert legacy.slots is None
-        (lora, probe) = slot_specs(legacy)
+        assert legacy.shadow_streams is None
+        (lora, probe) = shadow_stream_specs(legacy)
         assert not lora.is_head
-        # The legacy bank had one row per slot: the head row is the slot's.
+        # The legacy bank had one row per shadow stream: the head row is the shadow stream's.
         assert (probe.type, probe.head_row, probe.read_layer) == ("probe", 1, 1)
         assert probe.token_ids == tuple(LABELS)
-        # ... and every slot kept its LoRA row.
+        # ... and every shadow stream kept its LoRA row.
         assert legacy.num_lora_rows == 2
-        assert slot_routing.lora_rows(legacy) == [1, 2]
+        assert shadow_stream_routing.lora_rows(legacy) == [1, 2]
 
 
 @pytest.mark.parametrize("token_id", [300, 999])
 def test_output_ids_are_checked_before_model_execution(token_id):
     with pytest.raises(ValueError, match="token_ids must be below vocab_size"):
-        slot_specs(_config([_probe(0, labels=[token_id])]))
+        shadow_stream_specs(_config([_probe(0, labels=[token_id])]))
 
 
 @pytest.mark.parametrize("entry", ["probe", {}, {"type": None}, {"type": []}])
-def test_config_errors_name_the_slot_entry(entry):
-    with pytest.raises(ValueError, match=r"slots\[0\]"):
+def test_config_errors_name_the_shadow_stream_entry(entry):
+    with pytest.raises(ValueError, match=r"shadow_streams\[0\]"):
         _config([entry])
 
 
-def test_slots_must_be_a_list():
-    with pytest.raises(ValueError, match="slots must be a list of entries"):
+def test_shadow_streams_must_be_a_list():
+    with pytest.raises(ValueError, match="shadow_streams must be a list of entries"):
         parse_entries({"type": "lora"}, 1)
 
 
@@ -390,7 +392,7 @@ def test_slots_must_be_a_list():
 # Output modes
 # --------------------------------------------------------------------------- #
 def _specs(*heads):
-    """Slot specs: slot 1 a LoRA, then one head per ``(mode, token_ids, weight)``."""
+    """Shadow stream specs: shadow stream 1 a LoRA, then one head per ``(mode, token_ids, weight)``."""
     entries = [{"type": "lora"}] + [
         {
             "type": "probe",
@@ -405,13 +407,13 @@ def _specs(*heads):
 class TestOutputModes:
     def _apply(self, mode, weight=1.0):
         logits = torch.tensor([[2.1, 1.4, 3.0, 0.5], [1.0, 1.0, 1.0, 1.0]])
-        # Slot 2 has two outputs; slot 3 widens the tables to three, so slot
+        # Shadow stream 2 has two outputs; shadow stream 3 widens the tables to three, so shadow stream
         # 2's third score column is padding and must not be read.
         tables = output_tables(
             _specs((mode, [0, 1], weight), ("select", [0, 1, 2], 1.0)), 3
         )
         scores = torch.tensor([[5.0, -1.0, 99.0], [0.0, 0.0, 0.0]])
-        # Row 1 is not a head row (slot 0): it keeps its logits.
+        # Row 1 is not a head row (shadow stream 0): it keeps its logits.
         return apply_head_scores(logits, torch.tensor([2, 0]), scores, tables)
 
     def test_select_keeps_only_the_head_scores(self):
@@ -433,16 +435,16 @@ class TestOutputModes:
         """
         heads = [("select", [7, 9], 1.0), ("merge", [11, 3, 5], 0.5)]
         tables = output_tables(_specs(*heads), 3)
-        by_slot = dict(enumerate(heads, start=2))
+        by_shadow_stream = dict(enumerate(heads, start=2))
         g = torch.Generator().manual_seed(0)
         for dtype in (torch.float32, torch.bfloat16):
             logits = torch.randn(7, 40, generator=g).to(dtype)
             scores = torch.randn(7, 3, generator=g)
-            slots = torch.tensor([0, 2, 1, 3, 0, 3, 2])
+            shadow_streams = torch.tensor([0, 2, 1, 3, 0, 3, 2])
             expected = logits.clone()
-            for r, s in enumerate(slots.tolist()):
-                if s in by_slot:
-                    mode, ids, weight = by_slot[s]
+            for r, s in enumerate(shadow_streams.tolist()):
+                if s in by_shadow_stream:
+                    mode, ids, weight = by_shadow_stream[s]
                     own = scores[r, : len(ids)].to(dtype)
                     if mode == "select":
                         expected[r] = float("-inf")
@@ -463,7 +465,7 @@ class TestOutputModes:
             for n in names:
                 setattr(torch.Tensor, n, counting(n))
             try:
-                out = apply_head_scores(logits, slots, scores, tables)
+                out = apply_head_scores(logits, shadow_streams, scores, tables)
             finally:
                 for n in names:
                     setattr(torch.Tensor, n, originals[n])
@@ -474,11 +476,11 @@ class TestOutputModes:
         """``fullgraph=True`` compile: no graph break anywhere in the step."""
         tables = output_tables(_specs(("select", [7, 9], 1.0), ("merge", [3], 2.0)), 3)
         logits, scores = torch.randn(4, 16), torch.randn(4, 2)
-        slots = torch.tensor([2, 0, 3, 1])
+        shadow_streams = torch.tensor([2, 0, 3, 1])
         compiled = torch.compile(apply_head_scores, fullgraph=True, backend="eager")
         torch.testing.assert_close(
-            compiled(logits.clone(), slots, scores, tables),
-            apply_head_scores(logits.clone(), slots, scores, tables),
+            compiled(logits.clone(), shadow_streams, scores, tables),
+            apply_head_scores(logits.clone(), shadow_streams, scores, tables),
             rtol=0,
             atol=0,
         )

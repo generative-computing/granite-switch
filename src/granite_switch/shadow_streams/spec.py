@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The slot entry: one per slot, read from ``config.slots``.
+"""The shadow stream entry: one per shadow stream, read from ``config.shadow_streams``.
 
-A head slot's entry says everything the model needs to run it::
+A head shadow stream's entry says everything the model needs to run it::
 
     {"type": "probe",            # the registered head type
      "read_layer": 20,           # decoder layer it reads; null = the final norm
@@ -9,18 +9,18 @@ A head slot's entry says everything the model needs to run it::
      "output": {"mode": "select", "token_ids": [9891, 2201], "weight": 1.0},
      "settings": {}}             # type-specific (validated by the type)
 
-A LoRA slot's entry is ``{"type": "lora"}``. The control token, the substitute
+A LoRA shadow stream's entry is ``{"type": "lora"}``. The control token, the substitute
 token and the chat-template placement stay where they are (the ``adapter_*``
-config fields and the composer); a slot entry only says what runs.
+config fields and the composer); a shadow stream entry only says what runs.
 
 An entry may carry only the fields listed in ``HEAD_FIELDS`` and
 ``OUTPUT_FIELDS``. A field this version doesn't know is refused, not skipped:
-it may come from a newer Granite Switch, and running the slot without it would
+it may come from a newer Granite Switch, and running the shadow stream without it would
 quietly compute something else.
 
-A checkpoint composed before slot entries has no ``slots`` field. Its entries are
+A checkpoint composed before shadow stream entries has no ``shadow_streams`` field. Its entries are
 rebuilt from the fields it does carry (:mod:`.legacy`), with the head row equal
-to the slot position, the layout those checkpoints were written in, so they load
+to the shadow stream position, the layout those checkpoints were written in, so they load
 unchanged.
 """
 
@@ -49,10 +49,10 @@ def _refuse_unknown(where: str, entry: dict, known: tuple[str, ...]) -> None:
 
 
 @dataclass(frozen=True)
-class SlotSpec:
-    """One slot, normalized from its config entry."""
+class ShadowStreamSpec:
+    """One shadow stream, normalized from its config entry."""
 
-    slot: int  # 1-based adapter index (0 is base)
+    shadow_stream: int  # 1-based adapter index (0 is base)
     type: str
     read_layer: int | None = None
     head_row: int | None = None
@@ -70,64 +70,68 @@ class SlotSpec:
         return len(self.token_ids)
 
 
-def parse_entries(entries: list[dict], num_adapters: int) -> list[SlotSpec]:
-    """Validate raw entries and return one :class:`SlotSpec` per slot.
+def parse_entries(entries: list[dict], num_adapters: int) -> list[ShadowStreamSpec]:
+    """Validate raw entries and return one :class:`ShadowStreamSpec` per shadow stream.
 
     Type-specific settings are checked by the head type (see the registry);
-    this checks only what every slot shares.
+    this checks only what every shadow stream shares.
     """
     if not isinstance(entries, list):
-        raise ValueError(f"slots must be a list of entries; got {entries!r}.")
+        raise ValueError(f"shadow_streams must be a list of entries; got {entries!r}.")
     if len(entries) != num_adapters:
         raise ValueError(
-            f"slots length ({len(entries)}) must equal num_adapters "
-            f"({num_adapters}): one entry per slot."
+            f"shadow_streams length ({len(entries)}) must equal num_adapters "
+            f"({num_adapters}): one entry per shadow stream."
         )
     specs = []
-    for slot, e in enumerate(entries, start=1):
+    for shadow_stream, e in enumerate(entries, start=1):
         if not isinstance(e, dict) or "type" not in e:
             raise ValueError(
-                f"slots[{slot - 1}] must be a dict with a type; got {e!r}."
+                f"shadow_streams[{shadow_stream - 1}] must be a dict with a type; got {e!r}."
             )
         if not isinstance(e["type"], str) or not e["type"].isidentifier():
             raise ValueError(
-                f"slots[{slot - 1}].type must be a non-empty identifier; got {e['type']!r}."
+                f"shadow_streams[{shadow_stream - 1}].type must be a non-empty identifier; got {e['type']!r}."
             )
         if e["type"] == LORA:
             extra = set(e) - {"type"}
             if extra:
                 raise ValueError(
-                    f"slots[{slot - 1}] is a LoRA slot; it takes no {sorted(extra)}."
+                    f"shadow_streams[{shadow_stream - 1}] is a LoRA shadow stream; it takes no {sorted(extra)}."
                 )
-            specs.append(SlotSpec(slot=slot, type=LORA))
+            specs.append(ShadowStreamSpec(shadow_stream=shadow_stream, type=LORA))
             continue
-        _refuse_unknown(f"slots[{slot - 1}]", e, HEAD_FIELDS)
+        _refuse_unknown(f"shadow_streams[{shadow_stream - 1}]", e, HEAD_FIELDS)
         out = e.get("output")
         if not isinstance(out, dict):
-            raise ValueError(f"slots[{slot - 1}].output must be a dict; got {out!r}.")
-        _refuse_unknown(f"slots[{slot - 1}].output", out, OUTPUT_FIELDS)
+            raise ValueError(
+                f"shadow_streams[{shadow_stream - 1}].output must be a dict; got {out!r}."
+            )
+        _refuse_unknown(
+            f"shadow_streams[{shadow_stream - 1}].output", out, OUTPUT_FIELDS
+        )
         mode = out.get("mode", "select")
         if mode not in OUTPUT_MODES:
             raise ValueError(
-                f"slots[{slot - 1}].output.mode must be one of {OUTPUT_MODES}; "
+                f"shadow_streams[{shadow_stream - 1}].output.mode must be one of {OUTPUT_MODES}; "
                 f"got {mode!r}."
             )
         raw_ids = out.get("token_ids")
         if not isinstance(raw_ids, (list, tuple)):
             raise ValueError(
-                f"slots[{slot - 1}].output.token_ids must be a list of token ids; got {raw_ids!r}."
+                f"shadow_streams[{shadow_stream - 1}].output.token_ids must be a list of token ids; got {raw_ids!r}."
             )
         token_ids = tuple(raw_ids)
         if not token_ids or any(
             not isinstance(t, int) or isinstance(t, bool) or t < 0 for t in token_ids
         ):
             raise ValueError(
-                f"slots[{slot - 1}].output.token_ids must be non-empty real token "
+                f"shadow_streams[{shadow_stream - 1}].output.token_ids must be non-empty real token "
                 f"ids; got {list(token_ids)}."
             )
         if len(set(token_ids)) != len(token_ids):
             raise ValueError(
-                f"slots[{slot - 1}].output.token_ids must be distinct: each score "
+                f"shadow_streams[{shadow_stream - 1}].output.token_ids must be distinct: each score "
                 f"lands on its own token; got {list(token_ids)}."
             )
         weight = out.get("weight", 1.0)
@@ -137,13 +141,13 @@ def parse_entries(entries: list[dict], num_adapters: int) -> list[SlotSpec]:
             or not math.isfinite(weight)
         ):
             raise ValueError(
-                f"slots[{slot - 1}].output.weight must be a finite number; "
+                f"shadow_streams[{shadow_stream - 1}].output.weight must be a finite number; "
                 f"got {weight!r}."
             )
         settings = e.get("settings")
         if settings is not None and not isinstance(settings, dict):
             raise ValueError(
-                f"slots[{slot - 1}].settings must be a dict or null; got {settings!r}."
+                f"shadow_streams[{shadow_stream - 1}].settings must be a dict or null; got {settings!r}."
             )
         read_layer = e.get("read_layer")
         if read_layer is not None and (
@@ -152,17 +156,17 @@ def parse_entries(entries: list[dict], num_adapters: int) -> list[SlotSpec]:
             or read_layer < 0
         ):
             raise ValueError(
-                f"slots[{slot - 1}].read_layer must be a decoder layer (an int "
+                f"shadow_streams[{shadow_stream - 1}].read_layer must be a decoder layer (an int "
                 f"from 0) or null for the final norm; got {read_layer!r}."
             )
         row = e.get("head_row")
         if not isinstance(row, int) or isinstance(row, bool) or row < 0:
             raise ValueError(
-                f"slots[{slot - 1}].head_row must be a non-negative int; got {row!r}."
+                f"shadow_streams[{shadow_stream - 1}].head_row must be a non-negative int; got {row!r}."
             )
         specs.append(
-            SlotSpec(
-                slot=slot,
+            ShadowStreamSpec(
+                shadow_stream=shadow_stream,
                 type=e["type"],
                 read_layer=read_layer,
                 head_row=row,
@@ -175,7 +179,7 @@ def parse_entries(entries: list[dict], num_adapters: int) -> list[SlotSpec]:
     return specs
 
 
-def check_rows(specs: list[SlotSpec]) -> None:
+def check_rows(specs: list[ShadowStreamSpec]) -> None:
     """Head rows of each type must be distinct; the bank is sized by the max."""
     by_type: dict[str, list[int]] = {}
     for s in specs:
@@ -183,10 +187,12 @@ def check_rows(specs: list[SlotSpec]) -> None:
             by_type.setdefault(s.type, []).append(s.head_row)
     for t, rows in by_type.items():
         if len(set(rows)) != len(rows):
-            raise ValueError(f"slots of type {t!r} share a head_row: {sorted(rows)}.")
+            raise ValueError(
+                f"shadow streams of type {t!r} share a head_row: {sorted(rows)}."
+            )
 
 
-def check_read_layers(specs: list[SlotSpec], config) -> None:
+def check_read_layers(specs: list[ShadowStreamSpec], config) -> None:
     """A head's read layer must be one of the model's decoder layers.
 
     Checked for every head type: a layer the model doesn't have is never
@@ -199,25 +205,29 @@ def check_read_layers(specs: list[SlotSpec], config) -> None:
     for s in specs:
         if s.is_head and s.read_layer is not None and s.read_layer >= num_layers:
             raise ValueError(
-                f"slots[{s.slot - 1}].read_layer is {s.read_layer}, but the model "
+                f"shadow_streams[{s.shadow_stream - 1}].read_layer is {s.read_layer}, but the model "
                 f"has decoder layers 0..{num_layers - 1}; use null for the final norm."
             )
 
 
-def slot_specs(config) -> list[SlotSpec]:
-    """The config's slot entries, one :class:`SlotSpec` per slot.
+def shadow_stream_specs(config) -> list[ShadowStreamSpec]:
+    """The config's shadow stream entries, one :class:`ShadowStreamSpec` per shadow stream.
 
     Parsed on each call (a handful of entries, read at load time only). The
     records are not cached on the config, so they are never saved with it.
     """
-    entries = config.slots if config.slots is not None else legacy_entries(config)
+    entries = (
+        config.shadow_streams
+        if config.shadow_streams is not None
+        else legacy_entries(config)
+    )
     specs = parse_entries(entries, config.num_adapters)
     check_rows(specs)
     check_read_layers(specs, config)
     for s in specs:
         if any(t >= config.vocab_size for t in s.token_ids):
             raise ValueError(
-                f"slots[{s.slot - 1}].output.token_ids must be below vocab_size "
+                f"shadow_streams[{s.shadow_stream - 1}].output.token_ids must be below vocab_size "
                 f"({config.vocab_size}); got {list(s.token_ids)}."
             )
     return specs

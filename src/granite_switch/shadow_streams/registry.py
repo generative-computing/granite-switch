@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The head-type registry: how a slot type plugs in.
+"""The head-type registry: how a shadow stream type plugs in.
 
 A head type is a :class:`HeadType` subclass, registered under its ``name``.
-The model builds one module per type per backend, holding every slot of that
+The model builds one module per type per backend, holding every shadow stream of that
 type, and calls it at each read layer. It never asks which type it runs:
 everything type-specific lives in the type.
 
@@ -10,9 +10,9 @@ A type registers in one of two ways:
 
 * built in -- :mod:`.types` registers its types when imported (``probe``);
 * as a plugin -- an installed package names the class under the
-  ``granite_switch.slots`` entry-point group, keyed by the type's ``name``::
+  ``granite_switch.shadow_streams`` entry-point group, keyed by the type's ``name``::
 
-      [project.entry-points."granite_switch.slots"]
+      [project.entry-points."granite_switch.shadow_streams"]
       mlp_head = "my_package.mlp_head:MLPHeadType"
 
   Granite Switch imports it the first time a checkpoint names ``mlp_head``.
@@ -21,7 +21,7 @@ A type registers in one of two ways:
 
 A name belongs to one class: registering a different class under a name that
 is taken is refused, so a plugin can't replace the built-in ``probe``. See
-docs/SLOT_API.md for a worked example.
+docs/SHADOW_STREAM_API.md for a worked example.
 """
 
 from importlib.metadata import EntryPoint, entry_points
@@ -33,19 +33,19 @@ from torch import nn
 if TYPE_CHECKING:
     from granite_switch.config import GraniteSwitchConfig
 
-    from .spec import SlotSpec
+    from .spec import ShadowStreamSpec
 
-ENTRY_POINT_GROUP = "granite_switch.slots"
+ENTRY_POINT_GROUP = "granite_switch.shadow_streams"
 
 _REGISTRY: dict[str, type["HeadType"]] = {}
 
 
 class HeadType:
-    """Base class of a head slot type: subclass it to add one.
+    """Base class of a head shadow stream type: subclass it to add one.
 
-    A head reads the hidden state at its slot's marker token and returns one
+    A head reads the hidden state at its shadow stream's marker token and returns one
     score per output token; Granite Switch writes the scores into that row's
-    logits. One module holds every slot of a type, one bank row per slot.
+    logits. One module holds every shadow stream of a type, one bank row per shadow stream.
 
     Required: ``name``, :meth:`hf_module` and :meth:`load_weights`. Optional:
     ``weights_file``, ``module_name``, :meth:`check`, and :meth:`vllm_module`
@@ -55,32 +55,32 @@ class HeadType:
 
         scores = module(hidden, rows)
           hidden  [n, hidden_size]  the read layer's state, in the model's dtype
-          rows    [n] long          1 + the slot's head_row; 0 = not this type's marker
-          scores  [n, width]        any float dtype; column k lands on the slot's
+          rows    [n] long          1 + the shadow stream's head_row; 0 = not this type's marker
+          scores  [n, width]        any float dtype; column k lands on the shadow stream's
                                     token_ids[k], and extra columns are ignored
 
     HF passes only the marker tokens. vLLM passes every token of the step and
     runs the module inside a CUDA graph, so the module must not read values back
-    to Python or let a shape depend on the data (docs/SLOT_API.md).
+    to Python or let a shape depend on the data (docs/SHADOW_STREAM_API.md).
     """
 
-    #: The ``type`` of the slot entries this class serves (required).
+    #: The ``type`` of the shadow stream entries this class serves (required).
     name: str = ""
 
-    #: The file a slot's folder ships; compose reads it into the slot's row.
+    #: The file a shadow stream's folder ships; compose reads it into the shadow stream's row.
     weights_file: str = "head.safetensors"
 
     #: The model attribute holding the module, and so its checkpoint key prefix
     #: (``model.<module_name>.*``). None means ``head_<name>``.
     module_name: str | None = None
 
-    def check(self, spec: "SlotSpec", config: "GraniteSwitchConfig") -> None:
-        """Validate one slot's ``spec.settings``; raise ``ValueError`` if invalid."""
+    def check(self, spec: "ShadowStreamSpec", config: "GraniteSwitchConfig") -> None:
+        """Validate one shadow stream's ``spec.settings``; raise ``ValueError`` if invalid."""
 
     def hf_module(
-        self, specs: "list[SlotSpec]", config: "GraniteSwitchConfig"
+        self, specs: "list[ShadowStreamSpec]", config: "GraniteSwitchConfig"
     ) -> nn.Module:
-        """Build the HF module that holds every slot of this type.
+        """Build the HF module that holds every shadow stream of this type.
 
         Size it from ``specs``: ``1 + max(s.head_row)`` bank rows, and at least
         ``max(s.num_outputs)`` score columns.
@@ -88,7 +88,7 @@ class HeadType:
         raise NotImplementedError
 
     def vllm_module(
-        self, specs: "list[SlotSpec]", config: "GraniteSwitchConfig"
+        self, specs: "list[ShadowStreamSpec]", config: "GraniteSwitchConfig"
     ) -> nn.Module:
         """Build the vLLM module; by default the HF one, which must then follow
         the vLLM rules above."""
@@ -99,16 +99,16 @@ class HeadType:
         module: nn.Module,
         row: int,
         state: dict[str, torch.Tensor],
-        spec: "SlotSpec",
+        spec: "ShadowStreamSpec",
     ) -> None:
-        """Copy one slot's trained weights into ``module`` under ``torch.no_grad()``.
+        """Copy one shadow stream's trained weights into ``module`` under ``torch.no_grad()``.
 
         Args:
             module: this type's module, as :meth:`hf_module` built it.
-            row: the slot's bank row, ``spec.head_row`` (0-based; the module's
+            row: the shadow stream's bank row, ``spec.head_row`` (0-based; the module's
                 ``rows`` argument is this plus one).
-            state: the tensors of the slot's ``weights_file``.
-            spec: the slot's entry.
+            state: the tensors of the shadow stream's ``weights_file``.
+            spec: the shadow stream's entry.
         """
         raise NotImplementedError
 
@@ -135,7 +135,7 @@ def register_head_type(cls: type[HeadType]) -> type[HeadType]:
     if cls.name == "lora":
         raise ValueError("'lora' is the built-in adapter type, not a head type.")
     if cls.name in ("alora", "sr"):
-        # Compose labels a head slot with its type, next to these adapter labels.
+        # Compose labels a head shadow stream with its type, next to these adapter labels.
         raise ValueError(f"{cls.name!r} labels an adapter technology, not a head type.")
     taken = _REGISTRY.get(cls.name)
     if taken is not None and _qualname(taken) != _qualname(cls):
@@ -177,7 +177,7 @@ def get_head_type(name: str) -> HeadType:
     cls = _REGISTRY.get(name)
     if cls is None:
         raise ValueError(
-            f"Unknown slot type {name!r}. Known: {head_type_names()}. A plugin "
+            f"Unknown shadow stream type {name!r}. Known: {head_type_names()}. A plugin "
             f"type registers under the {ENTRY_POINT_GROUP!r} entry-point group; "
             "install its package."
         )
