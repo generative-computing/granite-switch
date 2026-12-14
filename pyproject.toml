@@ -106,13 +106,13 @@ dev        = ["pytest", "pytest-cov", { include-group = "vllm26" }, "granite-swi
 # and not the other is a silent misconfiguration rather than an error. So the
 # only version-named groups left are the two the docs hand to a reader who wants
 # one line pinned (README.md, CONTRIBUTING.md), and `dev` / `dev-latest` are the
-# only names CI resolves. Currently the 0.35 line. Only the true ceiling of the
+# only names CI resolves. Currently the 0.33 line. Only the true ceiling of the
 # `vllm` extra's range may merge, since CI's upper leg comes from this group and
 # anything lower would leave the top supported line untested
 # (`plumb_pyproject.py --check --final` enforces exactly that). During an upgrade
 # it is pointed at each added line in turn, one commit each, to collect that
 # line's own GPU evidence at its own sha.
-dev-latest = ["pytest", "pytest-cov", { include-group = "vllm35" }, "granite-switch[hf,compose,audio]"]
+dev-latest = ["pytest", "pytest-cov", { include-group = "vllm33" }, "granite-switch[hf,compose,audio]"]
 test       = ["pytest", "pytest-cov", "bitsandbytes", "optimum-quanto", { include-group = "dev" }]
 
 [tool.uv]
@@ -144,30 +144,30 @@ conflicts = [
     [{ group = "dev" },        { group = "vllm32" }],
     # 0.26 vs 0.33
     [{ group = "vllm26" },     { group = "vllm33" }],
+    [{ group = "vllm26" },     { group = "dev-latest" }],
     [{ group = "dev" },        { group = "vllm33" }],
+    [{ group = "dev" },        { group = "dev-latest" }],
     # 0.26 vs 0.34
     [{ group = "vllm26" },     { group = "vllm34" }],
     [{ group = "dev" },        { group = "vllm34" }],
     # 0.26 vs 0.35
     [{ group = "vllm26" },     { group = "vllm35" }],
-    [{ group = "vllm26" },     { group = "dev-latest" }],
     [{ group = "dev" },        { group = "vllm35" }],
-    [{ group = "dev" },        { group = "dev-latest" }],
     # 0.32 vs 0.33
     [{ group = "vllm32" },     { group = "vllm33" }],
+    [{ group = "vllm32" },     { group = "dev-latest" }],
     # 0.32 vs 0.34
     [{ group = "vllm32" },     { group = "vllm34" }],
     # 0.32 vs 0.35
     [{ group = "vllm32" },     { group = "vllm35" }],
-    [{ group = "vllm32" },     { group = "dev-latest" }],
     # 0.33 vs 0.34
     [{ group = "vllm33" },     { group = "vllm34" }],
+    [{ group = "dev-latest" }, { group = "vllm34" }],
     # 0.33 vs 0.35
     [{ group = "vllm33" },     { group = "vllm35" }],
-    [{ group = "vllm33" },     { group = "dev-latest" }],
+    [{ group = "dev-latest" }, { group = "vllm35" }],
     # 0.34 vs 0.35
     [{ group = "vllm34" },     { group = "vllm35" }],
-    [{ group = "vllm34" },     { group = "dev-latest" }],
 ]
 
 [tool.coverage.run]
