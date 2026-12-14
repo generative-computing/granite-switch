@@ -92,9 +92,6 @@ markers = [
 # them to a reader who wants exactly one line pinned, and `vllm26` is what a bare
 # `uv sync` resolves through `default-groups` below.
 vllm26     = ["vllm>=0.26.0,<0.27.0"]
-vllm32     = ["vllm>=0.32.0,<0.33.0"]
-vllm33     = ["vllm>=0.33.0,<0.34.0"]
-vllm34     = ["vllm>=0.34.0,<0.35.0"]
 vllm35     = ["vllm>=0.35.0,<0.36.0"]
 # `audio` is included so the audio tests can actually run: the ASR path needs
 # vLLM's audio deps (av/soundfile/resampy) at runtime, and no group pulled them
@@ -125,8 +122,8 @@ default-groups = ["vllm26"]
 # an extra pinned to one line while default-groups named another is what made
 # `uv sync` unsatisfiable once before.
 # Below: every pair of groups that would pull two different vLLM lines into one
-# venv. 5 lines are declared (0.26 / 0.32 / 0.33 / 0.34 / 0.35), each with a bare and a
-# dev flavour, so the 10 cross-line pairs gives 19 entries.
+# venv. 2 lines are declared (0.26 / 0.35), each with a bare and a
+# dev flavour, so the 1 cross-line pair gives 4 entries.
 # The two dev flavours are `dev` (the floor) and `dev-latest` (the
 # ceiling); uv matches group names literally, so each needs its own
 # entries. `test` is absent deliberately: it reaches the floor through
@@ -139,35 +136,11 @@ default-groups = ["vllm26"]
 # not fail loudly -- it lets `uv sync` resolve two vLLM wheels into one
 # environment.
 conflicts = [
-    # 0.26 vs 0.32
-    [{ group = "vllm26" },     { group = "vllm32" }],
-    [{ group = "dev" },        { group = "vllm32" }],
-    # 0.26 vs 0.33
-    [{ group = "vllm26" },     { group = "vllm33" }],
-    [{ group = "dev" },        { group = "vllm33" }],
-    # 0.26 vs 0.34
-    [{ group = "vllm26" },     { group = "vllm34" }],
-    [{ group = "dev" },        { group = "vllm34" }],
     # 0.26 vs 0.35
     [{ group = "vllm26" },     { group = "vllm35" }],
     [{ group = "vllm26" },     { group = "dev-latest" }],
     [{ group = "dev" },        { group = "vllm35" }],
     [{ group = "dev" },        { group = "dev-latest" }],
-    # 0.32 vs 0.33
-    [{ group = "vllm32" },     { group = "vllm33" }],
-    # 0.32 vs 0.34
-    [{ group = "vllm32" },     { group = "vllm34" }],
-    # 0.32 vs 0.35
-    [{ group = "vllm32" },     { group = "vllm35" }],
-    [{ group = "vllm32" },     { group = "dev-latest" }],
-    # 0.33 vs 0.34
-    [{ group = "vllm33" },     { group = "vllm34" }],
-    # 0.33 vs 0.35
-    [{ group = "vllm33" },     { group = "vllm35" }],
-    [{ group = "vllm33" },     { group = "dev-latest" }],
-    # 0.34 vs 0.35
-    [{ group = "vllm34" },     { group = "vllm35" }],
-    [{ group = "vllm34" },     { group = "dev-latest" }],
 ]
 
 [tool.coverage.run]
