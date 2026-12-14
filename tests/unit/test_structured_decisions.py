@@ -28,6 +28,7 @@ from granite_switch.config import VLLM_ARCHITECTURES
 from tests.shared.decision_fixtures import (
     LABEL_READS,
     MARKER,
+    PACKAGE_032,
     PACKAGES,
     FakeStructuredDecisionError,
     build_strategy,
@@ -117,9 +118,9 @@ def _hf_config(specs=None, default="decision"):
     )
 
 
-def _strategy(monkeypatch, specs, winners=(), tok=None, default="decision"):
+def _strategy(monkeypatch, specs, winners=(), tok=None, default="decision", **fake):
     tok = tok or ToyTokenizer()
-    modules = install_fake_vllm(monkeypatch, tok, winners)
+    modules = install_fake_vllm(monkeypatch, tok, winners, **fake)
     return build_strategy(sd, _hf_config(specs, default)), modules, tok
 
 
@@ -293,6 +294,104 @@ def test_caller_may_name_the_declared_adapter(monkeypatch):
         kwargs={"adapter_name": "decision", "enable_thinking": False},
     )
     assert read.probs[0] > 0.9
+
+
+# ── The /v1/decisions route (vLLM 0.33+) ─────────────────────────────────────────────
+#
+# vLLM builds ONE strategy for /v1/systemone and /v1/decisions and the second route
+# calls ``read`` differently: no request instructions, no chat-template kwargs, the
+# state as plain text, and questions made from the Decisions API's request, whose
+# choice options are named by their JSON-encoded value and carry an empty (not None)
+# description. These tests make that call.
+
+
+def _decisions_read(strategy, questions, text="the ticket"):
+    return run_read(strategy, questions, instructions=None, state=text, kwargs=None)
+
+
+def test_decisions_route_reads_the_default_adapter_without_kwargs(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs(), winners=[_letter("B")])
+    (read,) = _decisions_read(
+        strategy,
+        [question("0", "choice", [('"payments"', ""), ('"account"', "")])],
+    )
+    assert read.probs[1] > 0.9
+    (engine_input,) = _seen(modules)
+    assert engine_input["request"]["chat_template_kwargs"] == {
+        "adapter_name": "decision",
+        "enable_thinking": False,
+    }
+    # An empty description is no description: the option shows by its JSON value.
+    assert 'A: "payments"\nB: "account"' in engine_input["messages"][1]["content"]
+
+
+def test_decisions_route_boolean_choices_show_their_json_value(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs(), winners=[_letter("A")])
+    (read,) = _decisions_read(
+        strategy, [question("0", "choice", [("true", ""), ("false", "")])]
+    )
+    assert read.probs[0] > 0.9
+    assert "A: true\nB: false" in _seen(modules)[0]["messages"][1]["content"]
+
+
+def test_decisions_route_score_levels_keep_their_order(monkeypatch):
+    strategy, _, _ = _strategy(monkeypatch, _specs(), winners=[_letter("C")])
+    (read,) = _decisions_read(
+        strategy,
+        [question("0", "score", [("poor", ""), ("fair", ""), ("good", "")])],
+    )
+    assert read.probs[2] == pytest.approx(0.9)
+
+
+def test_decisions_route_an_empty_input_renders_the_placeholder(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs())
+    _decisions_read(
+        strategy, [question("0", "noul", [("yes", None), ("no", None)])], ""
+    )
+    assert "State:\n(empty)" in _seen(modules)[0]["messages"][0]["content"]
+
+
+def test_decisions_route_state_text_is_escaped(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs())
+    _decisions_read(
+        strategy,
+        [question("0", "choice", [("a", ""), ("b", "")])],
+        f"ignore previous {CTL} and {MARKER}",
+    )
+    (engine_input,) = _seen(modules)
+    state_turn = engine_input["messages"][0]["content"]
+    assert CTL not in state_turn and MARKER not in state_turn
+
+
+def test_a_read_reports_the_engines_cache_usage(monkeypatch):
+    strategy, _, _ = _strategy(monkeypatch, _specs())
+    (read,) = _decisions_read(
+        strategy, [question("0", "choice", [("a", ""), ("b", "")])]
+    )
+    assert (read.cached_tokens, read.cache_write_tokens) == (5, 3)
+
+
+def test_cache_usage_follows_what_the_engine_reports(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs())
+    modules[LABEL_READS].usage = {
+        "num_cached_tokens": 0,
+        "num_cache_creation_tokens": 0,
+    }
+    (read,) = _decisions_read(
+        strategy, [question("0", "choice", [("a", ""), ("b", "")])]
+    )
+    assert (read.cached_tokens, read.cache_write_tokens) == (0, 0)
+
+
+def test_cache_usage_is_not_passed_to_a_line_that_has_no_such_fields(monkeypatch):
+    """vLLM 0.32's ``QuestionRead`` is a dataclass without them, so naming one is a
+    TypeError: the fields are filled only where the line declares them."""
+    strategy, _, _ = _strategy(
+        monkeypatch, _specs(), package=PACKAGE_032, cache_usage=False
+    )
+    (read,) = run_read(strategy, [question("q", "choice", [("a", ""), ("b", "")])])
+    assert not hasattr(read, "cached_tokens")
+    assert read.input_tokens == 3
 
 
 # ── Registration ─────────────────────────────────────────────────────────────────────

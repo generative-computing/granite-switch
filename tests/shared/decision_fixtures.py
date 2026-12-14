@@ -13,6 +13,7 @@ CPU; ``load_strategy_module`` imports
 from __future__ import annotations
 
 import copy
+import dataclasses
 import importlib.util
 import math
 import sys
@@ -73,12 +74,37 @@ class FakeStructuredDecisionError(ValueError):
     pass
 
 
-def install_fake_vllm(monkeypatch, tok, winners=(), package=PACKAGE_033):
+def question_read_class(with_cache_usage: bool):
+    """``QuestionRead`` as a strict dataclass, like vLLM's: an unknown keyword is a
+    TypeError. 0.33 added ``cached_tokens`` and ``cache_write_tokens`` for the
+    Decisions API's usage block; 0.32 has neither."""
+    fields = [
+        ("probs", list),
+        ("label_mass", float),
+        ("argmax_is_label", bool),
+        ("input_tokens", int, dataclasses.field(default=0)),
+        ("output_tokens", int, dataclasses.field(default=0)),
+    ]
+    if with_cache_usage:
+        fields += [
+            ("cached_tokens", int, dataclasses.field(default=0)),
+            ("cache_write_tokens", int, dataclasses.field(default=0)),
+        ]
+    return dataclasses.make_dataclass("QuestionRead", fields)
+
+
+def install_fake_vllm(
+    monkeypatch, tok, winners=(), package=PACKAGE_033, cache_usage=None
+):
     """Install the fake modules under ``package``; ``winners[k]`` is the label token
-    id the k-th engine read favours. Returns the module dict, keyed by module name
-    (``[LABEL_READS].seen`` holds the engine inputs, each ``{"messages", "request",
-    "prompt_ids"}``)."""
+    id the k-th engine read favours. ``cache_usage`` says whether this vLLM's
+    ``QuestionRead`` has the cache-usage fields (default: the 0.33+ package does).
+    Returns the module dict, keyed by module name (``[LABEL_READS].seen`` holds the
+    engine inputs, each ``{"messages", "request", "prompt_ids"}``; ``.usage`` the
+    cache counters the engine reports)."""
     winners = list(winners)
+    if cache_usage is None:
+        cache_usage = package != PACKAGE_032
     strategies = types.ModuleType(f"{package}.strategies")
     strategies.READ_STRATEGIES = {}
 
@@ -127,7 +153,7 @@ def install_fake_vllm(monkeypatch, tok, winners=(), package=PACKAGE_033):
         return list(prompt_ids[start:])
 
     strategies.DecisionLimits = type("DecisionLimits", (SimpleNamespace,), {})
-    strategies.QuestionRead = type("QuestionRead", (SimpleNamespace,), {})
+    strategies.QuestionRead = question_read_class(cache_usage)
     strategies.ReadStrategy = ReadStrategy
     strategies.NextTokenStrategy = NextTokenStrategy
     strategies.ReadContext = SimpleNamespace
@@ -146,6 +172,7 @@ def install_fake_vllm(monkeypatch, tok, winners=(), package=PACKAGE_033):
 
     label_reads = types.ModuleType(LABEL_READS)
     label_reads.seen = []
+    label_reads.usage = {"num_cached_tokens": 5, "num_cache_creation_tokens": 3}
 
     async def next_token_label_reads(engine, engine_inputs, params, request_id, **kw):
         label_reads.seen.extend(engine_inputs)
@@ -159,6 +186,7 @@ def install_fake_vllm(monkeypatch, tok, winners=(), package=PACKAGE_033):
                     result=SimpleNamespace(
                         outputs=[SimpleNamespace(token_ids=[win])],
                         prompt_token_ids=[1, 2, 3],
+                        **label_reads.usage,
                     ),
                 )
             )

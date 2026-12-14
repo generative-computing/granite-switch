@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Granite Switch decision adapters on vLLM's native ``/v1/systemone`` route.
+"""Granite Switch decision adapters on vLLM's native decision routes.
 
 vLLM 0.32+ reads a labelled question as the reply's first token and softmaxes over the
-option-label logprobs. It knows nothing of Granite Switch adapters: its
+option-label logprobs, and serves that on ``/v1/systemone``; 0.33+ serves the same
+reads on ``/v1/decisions`` too (the OpenAI Decisions API), from the one strategy
+instance it builds for both. It knows nothing of Granite Switch adapters: its
 ``READ_STRATEGIES`` does not list our architectures, and its read never passes an
 ``adapter_name`` to the chat template, so it would read the base model's guess.
+``/v1/decisions`` passes no ``chat_template_kwargs`` at all, so it always reads the
+checkpoint's default decision adapter; only ``/v1/systemone`` can name another.
 
 ``GraniteSwitchDecisionStrategy`` (a ``NextTokenStrategy``) closes both gaps and keeps
 no adapter knowledge itself. Which adapters answer decisions, and how each is asked
@@ -55,6 +59,13 @@ DECISION_PACKAGES = (
 #: Arrived with the structured-decisions API (0.32) and has not moved since, so its
 #: presence without either package above means the API moved again.
 _LABEL_READS = "vllm.entrypoints.generate.label_reads"
+#: ``QuestionRead`` fields that vLLM 0.33 added for the Decisions API's usage block,
+#: each with the ``RequestOutput`` attribute it is read from. A line that does not
+#: declare the field (0.32) is left without it: its dataclass would reject it.
+_CACHE_USAGE = {
+    "cached_tokens": "num_cached_tokens",
+    "cache_write_tokens": "num_cache_creation_tokens",
+}
 #: Caller ``chat_template_kwargs`` keys a read accepts; the template renders the rest
 #: unescaped, and ``adapter_name`` is checked against the declared decision adapters.
 _CALLER_KWARGS = frozenset({"adapter_name", "enable_thinking"})
@@ -116,6 +127,8 @@ def _build_strategy_class():
     ReadContext = strategies.ReadContext
     ReadStrategy = strategies.ReadStrategy
     prompt_tail = strategies.prompt_tail
+    declared = getattr(QuestionRead, "__dataclass_fields__", {})
+    cache_usage = {k: v for k, v in _CACHE_USAGE.items() if k in declared}
 
     class GraniteSwitchDecisionStrategy(NextTokenStrategy):
         """Reads a Granite Switch decision adapter, as its spec declares."""
@@ -140,7 +153,7 @@ def _build_strategy_class():
                 )
             else:
                 # Every Granite Switch server loads this plugin; most declare none.
-                logger.info("/v1/systemone: %s", _NO_DECISION_ADAPTER)
+                logger.info("decision routes: %s", _NO_DECISION_ADAPTER)
 
         def _load(self, context: ReadContext) -> None:
             tok = self._tokenizer()
@@ -289,6 +302,10 @@ def _build_strategy_class():
                         and any(output.token_ids[0] in g for g in groups),
                         input_tokens=len(label_read.result.prompt_token_ids or ()),
                         output_tokens=len(output.token_ids),
+                        **{
+                            field: getattr(label_read.result, attr, 0) or 0
+                            for field, attr in cache_usage.items()
+                        },
                     )
                 )
             return reads
@@ -311,7 +328,8 @@ def register_structured_decisions() -> None:
             logger.warning(
                 "this vLLM has %s but no structured-decisions strategies in any of "
                 "%s; the Granite Switch decision strategy is NOT registered and "
-                "/v1/systemone will not serve decision adapters",
+                "the decision routes (/v1/systemone, and /v1/decisions on 0.33+) will not "
+                "serve decision adapters",
                 _LABEL_READS,
                 ", ".join(DECISION_PACKAGES),
             )

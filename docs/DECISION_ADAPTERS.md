@@ -2,9 +2,11 @@
 
 A decision adapter answers a labelled question with one token: the reply's first
 token is read over the option labels and softmaxed. vLLM 0.32+ serves such reads on
-its native `/v1/systemone` route; Granite Switch plugs its adapters into that route
-through `granite_switch.vllm.structured_decisions` (a `vllm.general_plugins` entry
-point, installed with the package).
+its native `/v1/systemone` route, and 0.33+ on `/v1/decisions` too (the OpenAI
+Decisions API). Granite Switch plugs its adapters into both through
+`granite_switch.vllm.structured_decisions` (a `vllm.general_plugins` entry point,
+installed with the package): vLLM builds one read strategy per server and both routes
+use it, so a checkpoint that declares a decision adapter needs nothing extra.
 
 Granite Switch keeps **no adapter-specific knowledge in code**. How an adapter is
 asked — its marker, its turns, how options are written, its labels, which question
@@ -130,6 +132,46 @@ startup.
 `diagnostics.<question>.label_mass` is the probability the model put on the option
 labels; near 1.0 means the adapter is active and the layout matches its training.
 
+### `/v1/decisions` (vLLM 0.33+)
+
+The same adapter answers the OpenAI Decisions API, with no extra setup:
+
+```bash
+curl -s localhost:8000/v1/decisions -H 'Content-Type: application/json' -d '{
+  "model": "./granite-switch-decision",
+  "input": "My payouts have failed three times.",
+  "questions": [{"type": "choice", "name": "queue",
+    "instructions": "Which team should handle this ticket?",
+    "choices": [{"value": "payments", "description": "Payout failures and refunds"},
+                {"value": "account", "description": "Login and account access"}]}]}'
+```
+
+Its answers are a list in question order, each with `type`, `name` and, per type,
+`choice` plus `probabilities` (a list of `{value, probability}`), `probability` (a
+`predicate`'s chance of yes) or `score` plus per-level `probabilities`; `confidence`
+is the chosen option's probability times `label_mass`. `usage` carries
+`input_tokens_details.cached_tokens`, the part of the prompt the prefix cache served.
+
+A `predicate` is read exactly like a `noul` question, a `choice` like a `choice`, and
+a `score` like a `score`; a question with the same instructions, the same option
+descriptions and the same state reads the same on both routes. The differences:
+
+- **Always the default decision adapter.** The route carries no `chat_template_kwargs`,
+  and vLLM rejects a request that adds unknown fields, so there is no way to name
+  another adapter or to set `enable_thinking`. A checkpoint with several decision
+  adapters serves the others on `/v1/systemone` only.
+- **No request-level instructions and text input only.** Put any context in `input`
+  (a string, or user messages of text); an adapter whose spec sets
+  `request_instructions: system` never receives any on this route.
+- **Choice values are strings or booleans, shown as JSON.** An option with no
+  `description` is rendered by its JSON value, so a string appears in quotes
+  (`A: "payments"`) and a boolean as `true`/`false`. The adapter was trained on the
+  layout in its `io.yaml`; give every choice a `description` to render the same text
+  the other route renders from `criteria`.
+- **The same caps.** A question has at most 26 options, whatever the schema allows
+  (it accepts up to 255 choices), and a `score` at most 10 levels. A request over a cap
+  is a 400, as on `/v1/systemone` (section 5).
+
 ## 5. Limits
 
 vLLM checks every question before the strategy reads it. Its `build_question` caps a
@@ -174,8 +216,8 @@ every Granite Switch vLLM server and behaves per line:
 | vLLM | Behaviour |
 |---|---|
 | < 0.32 | No structured-decisions API: registration is a silent no-op. |
-| 0.32 | The strategy registers from `vllm.entrypoints.generate.structured_decisions`. |
-| 0.33 – 0.35 | The strategy registers from `vllm.entrypoints.openai.decisions`, where 0.33 moved the modules. |
+| 0.32 | `/v1/systemone` only. The strategy registers from `vllm.entrypoints.generate.structured_decisions`. |
+| 0.33 – 0.35 | `/v1/systemone` and `/v1/decisions`, both from the one strategy. It registers from `vllm.entrypoints.openai.decisions`, where 0.33 moved the modules and added the second route. |
 
 The strategy finds the API by import, newest package first, never by version number.
 0.33 moved `strategies.py` and `question_types.py` with the API the strategy uses
@@ -184,10 +226,13 @@ unchanged: `NextTokenStrategy`'s `_tokenizer`, `_read_request`, `_render`,
 keeps its fields, and `vllm.entrypoints.generate.label_reads` stays where it was.
 Through 0.35 the changes are additions only (an optional `slot` on `QuestionRead`, an
 optional `slots` keyword on `next_token_label_reads`, `DecisionLimits.labeled`, a
-new `SlotLMStrategy`).
+new `SlotLMStrategy`). `/v1/decisions` also reads `cached_tokens` and
+`cache_write_tokens` off each `QuestionRead`, which 0.33 added and 0.32 lacks; the
+strategy fills them from the engine's counters where the line declares them, and
+leaves them out where it does not.
 
 If a later vLLM moves the modules again, registration logs a **warning** that the
-strategy is NOT registered, and `/v1/systemone` does not serve decision adapters:
+strategy is NOT registered, and neither route serves decision adapters:
 that is the case where `label_reads` (which arrived with the API in 0.32) is still
 importable but neither package is. It warns and does not fail, on purpose. The
 plugin loads in every Granite Switch server, and most declare no decision adapter,
