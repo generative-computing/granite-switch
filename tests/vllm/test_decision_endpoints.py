@@ -86,11 +86,12 @@ decisions_route = pytest.mark.skipif(
 )
 
 # Real sentences, long enough to span several KV blocks at any block size (16 up to
-# 0.33, 64 from 0.34), so a repeated read can hit the prefix cache.
+# 0.33, 64 from 0.34), so a repeated read can hit the prefix cache, and short enough
+# for the window: the fake base's tokenizer is close to one token per character.
 STATE = " ".join(
     f"Customer note {i}: the payout to my bank account failed again on day {i}, "
     "support has not answered and I need this fixed before the end of the month."
-    for i in range(1, 25)
+    for i in range(1, 8)
 )
 QUEUE = {"payments": "Payout failures and refunds", "account": "Login and access"}
 QUEUE_QUESTION = "Which team should handle this ticket?"
@@ -164,7 +165,7 @@ def checkpoint(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def server(checkpoint, tmp_path_factory):
-    """A running API server on the checkpoint; ``.log`` is its log's text."""
+    """A running API server on the checkpoint, on ``.port``."""
     port = _free_port()
     log_file = tmp_path_factory.mktemp("decision-server") / "server.log"
     try:
@@ -183,7 +184,7 @@ def server(checkpoint, tmp_path_factory):
         "--port",
         str(port),
         "--max-model-len",
-        "2048",
+        "4096",
         "--max-num-seqs",
         "4",
         "--enforce-eager",
@@ -204,9 +205,7 @@ def server(checkpoint, tmp_path_factory):
             pytest.fail(f"server did not start:\n{log_file.read_text()[-4000:]}")
         if proc.poll() is not None:
             pytest.fail(f"server exited early:\n{log_file.read_text()[-4000:]}")
-        yield SimpleNamespace(
-            port=port, log=lambda: log_file.read_text(errors="replace")
-        )
+        yield SimpleNamespace(port=port)
     finally:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -240,11 +239,12 @@ def reads(server):
     return out
 
 
-def test_the_strategy_registered_and_loaded_the_declared_adapter(server):
-    log = server.log()
-    assert "Granite Switch decision strategy registered" in log
-    assert "Granite Switch decision adapters ['decision'] (default 'decision')" in log
-    assert "declares no decision adapter" not in log
+def test_the_server_serves_the_registered_strategy(server):
+    """Without our strategy registered for the architecture, vLLM finds no read
+    strategy and answers 501 on both routes. (The backend's own INFO log lines do
+    not reach a server's log: vLLM configures only its own logger namespace.)"""
+    r = _post(server, "/v1/systemone", _systemone_request())
+    assert r.status_code == 200, f"{r.status_code} {r.text[:1500]}"
 
 
 def test_systemone_answers_every_question_type(reads):
