@@ -76,7 +76,6 @@ pytestmark = [
     pytest.mark.vllm,
     pytest.mark.gpu,
     pytest.mark.slow,
-    pytest.mark.audio,  # TEMP: runs in the 3-minute audio suite while developing
     pytest.mark.skipif(
         not HAS_SYSTEMONE, reason="this vLLM has no structured-decisions API (< 0.32)"
     ),
