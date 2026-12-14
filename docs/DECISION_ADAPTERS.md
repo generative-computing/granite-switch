@@ -152,9 +152,21 @@ Its answers are a list in question order, each with `type`, `name` and, per type
 is the chosen option's probability times `label_mass`. `usage` carries
 `input_tokens_details.cached_tokens`, the part of the prompt the prefix cache served.
 
-A `predicate` is read exactly like a `noul` question, a `choice` like a `choice`, and
-a `score` like a `score`; a question with the same instructions, the same option
-descriptions and the same state reads the same on both routes. The differences:
+A `choice` is read like a `choice` on every line. What a `predicate` and a `score`
+become depends on the vLLM line:
+
+| vLLM | `predicate` | `score` |
+|---|---|---|
+| 0.33, 0.34 | a `choice` between `false` and `true` (the answer is `true`'s probability) | a `choice` between its level labels |
+| 0.35+ | the adapter's `noul` read, as on `/v1/systemone` | the adapter's `score` read, as on `/v1/systemone` |
+
+So on 0.33 and 0.34 these questions use the adapter's `choice` layout, never its
+`noul` layout (`order`, `fallback_text`: the `No / false`, `Yes / true` text it was
+trained on), and an adapter whose `question_types` omit `choice` answers them with a
+400. Use 0.35+ for yes/no and scored questions on `/v1/decisions`, or `/v1/systemone`
+on any line. Where the two routes build the same read (a described choice on any
+line, a predicate or score on 0.35+) the same state, instructions and option text
+give the same probabilities. The differences:
 
 - **Always the default decision adapter.** The route carries no `chat_template_kwargs`,
   and vLLM rejects a request that adds unknown fields, so there is no way to name

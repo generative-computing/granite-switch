@@ -72,6 +72,16 @@ HAS_DECISIONS = bool(
     _ROOT and (_ROOT / "entrypoints/openai/decisions/api_router.py").is_file()
 )
 
+#: How /v1/decisions builds a predicate and a score. 0.33 and 0.34 make every question a
+#: plain ``choice``: a predicate is the two options false and true, a score its level
+#: labels. 0.35 reads a predicate as the ``noul`` type and a score as ``score``, the
+#: types /v1/systemone uses. vLLM offers no way to ask, so read it off the installed
+#: module: only the later shape names the ``noul`` type.
+NATIVE_TYPES = bool(
+    HAS_DECISIONS
+    and '"noul"' in (_ROOT / "entrypoints/openai/decisions/adapters.py").read_text()
+)
+
 pytestmark = [
     pytest.mark.vllm,
     pytest.mark.gpu,
@@ -114,6 +124,18 @@ def _systemone_request(state=STATE):
                 "type": "score",
                 "instructions": TONE_QUESTION,
                 "criteria": TONE_LEVELS,
+            },
+            # The same two reads as plain choices: what /v1/decisions asks on the
+            # lines that build predicates and scores as choices (NATIVE_TYPES).
+            "plain": {
+                "type": "choice",
+                "instructions": URGENT_QUESTION,
+                "criteria": {"false": None, "true": None},
+            },
+            "tone_choice": {
+                "type": "choice",
+                "instructions": TONE_QUESTION,
+                "criteria": dict.fromkeys(TONE_LEVELS),
             },
         },
     }
@@ -249,7 +271,7 @@ def test_the_server_serves_the_registered_strategy(server):
 def test_systemone_answers_every_question_type(reads):
     body = reads["systemone_1"]
     answers = body["answers"]
-    assert set(answers) == {"queue", "urgent", "tone"}
+    assert set(answers) == {"queue", "urgent", "tone", "plain", "tone_choice"}
 
     queue = answers["queue"]
     assert queue["type"] == "choice" and queue["choice"] in QUEUE
@@ -301,29 +323,51 @@ def test_decisions_answers_every_question_type(reads):
     assert usage["total_tokens"] == usage["input_tokens"] + usage["output_tokens"]
 
 
+def _route_answers(reads):
+    """The warm second reads of each route, the decisions answers by name."""
+    dec = {a["name"]: a for a in reads["decisions_2"]["answers"]}
+    return reads["systemone_2"]["answers"], dec
+
+
 @decisions_route
-def test_the_two_routes_agree_about_the_same_question(reads):
-    """Same state, same instructions, same option text: the two routes render one
-    prompt, so one adapter read must give one distribution. A mapping error between
-    a route's options and the rendered labels shows up here, because the fake base
-    is peaked (LIVE_LAYERS) and an option swap changes the probabilities."""
-    sys_answers = reads["systemone_2"]["answers"]
-    dec_answers = {a["name"]: a for a in reads["decisions_2"]["answers"]}
+def test_the_routes_agree_about_a_choice(reads):
+    """Same state, same instructions, same option text: both routes render one
+    prompt, so one adapter read gives one distribution. The fake base is peaked
+    (LIVE_LAYERS), so an option swapped between a route's options and the rendered
+    labels would change the probabilities."""
+    sys_answers, dec = _route_answers(reads)
+    expected = [sys_answers["queue"]["probabilities"][name] for name in QUEUE]
+    got = [p["probability"] for p in dec["queue"]["probabilities"]]
+    assert got == pytest.approx(expected, abs=1e-3)
+    assert dec["queue"]["choice"] == sys_answers["queue"]["choice"]
 
-    sys_queue = [sys_answers["queue"]["probabilities"][name] for name in QUEUE]
-    dec_queue = [p["probability"] for p in dec_answers["queue"]["probabilities"]]
-    assert dec_queue == pytest.approx(sys_queue, abs=1e-3)
-    assert dec_answers["queue"]["choice"] == sys_answers["queue"]["choice"]
 
-    assert dec_answers["urgent"]["probability"] == pytest.approx(
-        sys_answers["urgent"]["probabilities"]["yes"], abs=1e-3
-    )
+@decisions_route
+def test_the_routes_agree_about_a_predicate(reads):
+    """A predicate is the yes/no read on 0.35+, so it equals /v1/systemone's noul
+    question; on 0.33 and 0.34 it is a choice between false and true."""
+    sys_answers, dec = _route_answers(reads)
+    if NATIVE_TYPES:
+        expected = sys_answers["urgent"]["probabilities"]["yes"]
+    else:
+        expected = sys_answers["plain"]["probabilities"]["true"]
+    assert dec["urgent"]["probability"] == pytest.approx(expected, abs=1e-3)
 
-    sys_tone = [sys_answers["tone"]["probabilities"][str(i)] for i in range(3)]
-    dec_tone = [p["probability"] for p in dec_answers["tone"]["probabilities"]]
-    assert dec_tone == pytest.approx(sys_tone, abs=1e-3)
-    assert dec_answers["tone"]["score"] == pytest.approx(
-        sys_answers["tone"]["score"], abs=1e-3
+
+@decisions_route
+def test_the_routes_agree_about_a_score(reads):
+    """A score is the score read on 0.35+; on 0.33 and 0.34 a choice between the
+    level labels."""
+    sys_answers, dec = _route_answers(reads)
+    if NATIVE_TYPES:
+        expected = [sys_answers["tone"]["probabilities"][str(i)] for i in range(3)]
+    else:
+        probs = sys_answers["tone_choice"]["probabilities"]
+        expected = [probs[label] for label in TONE_LEVELS]
+    got = [p["probability"] for p in dec["tone"]["probabilities"]]
+    assert got == pytest.approx(expected, abs=1e-3)
+    assert dec["tone"]["score"] == pytest.approx(
+        sum(i * p for i, p in enumerate(expected)), abs=1e-3
     )
 
 
