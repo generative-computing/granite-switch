@@ -21,48 +21,37 @@ This project uses [semantic versioning](https://semver.org/).
 - `DEFAULT_ASR_MODEL_ID` moved from `granite_switch.vllm.audio` to
   `granite_switch.config`. `ASRTranscriber` and `get_transcriber` now require
   `model_id`.
-- Probe internals moved with the shadow stream API: `granite_switch.probe_routing` is
-  `granite_switch.shadow_streams.split` (`build_head_shadow_stream_lut`, `split_head_indices`);
-  `SwitchedProbeHead` lives in `granite_switch.shadow_streams.types.probe.hf_head` and
-  `.vllm_head`; the HF model's debug attribute `_last_probe_indices` is
-  `_last_head_indices`. The derived config fields `probe_num_labels_per_shadow_stream`,
-  `max_probe_labels` and `probe_control_token_ids` are gone; use
-  `granite_switch.shadow_streams.routing` (`head_control_token_ids`, `max_head_outputs`).
 
 ### Added
 
-- The shadow stream API (`granite_switch.shadow_streams`, docs/SHADOW_STREAM_API.md). `config.json`
-  holds one entry per shadow stream (`shadow_streams`): an adapter, or a head such as the
-  activation probe. A new head type plugs in with a `HeadType`, its
-  weights and a config entry, registered through the `granite_switch.shadow_streams`
-  entry-point group, with no change to Granite Switch. Heads write their scores
-  into their marker's logits row (`select` or `merge`), read the base model,
-  and take no LoRA rows.
-  A shadow stream entry with a type, mode or field this version doesn't know is refused.
-  Checkpoints without `shadow_streams` load as before.
-- Compose manifest keys for head shadow streams: `kind`, `labels`, `layer`, `output`,
-  `settings`.
+- **Shadow streams: heads next to adapters.** A checkpoint can now hold heads
+  as well as LoRA adapters, each with its own control token. An adapter changes
+  how the model writes. A head doesn't change the model: it reads the model's
+  internal state at its control token and scores a few tokens you choose, such
+  as `yes` and `no`. Its answer is a single token, the next one generated. Each
+  adapter or head is a *shadow stream*, listed in `config.json` under
+  `shadow_streams`.
+  - **Built-in head, the activation probe:** a small trained classifier, for
+    example "is this request harmful?". Add it to the compose manifest with
+    `kind: probe`, its `labels` (the answer tokens; each label must be a single
+    token) and, optionally, the decoder `layer` it reads. See the
+    [activation probe guide](tutorials/guides/activation_probe_slots.md).
+  - **Your own heads:** a new head type is a small Python class and its weights,
+    registered through the `granite_switch.shadow_streams` entry point, with no
+    change to Granite Switch. Its scores replace the model's next-token scores
+    (`select`: the answer is one of its tokens) or are added to them (`merge`:
+    they shift the model's own choice). See
+    [the shadow stream API](docs/SHADOW_STREAM_API.md).
+  - `Conversation` runs a head turn like any other turn and records the head's
+    answer in the transcript as text.
+  - Checkpoints composed with earlier versions load unchanged. A checkpoint
+    with a head needs this version or later.
 - `--bundle-asr` composes the ASR model's weights into the checkpoint (`asr/`)
   for airgapped serving with no Hub access; `asr_bundled_path` in the config.
 - `--asr-revision` and the `asr_model_revision` config field.
 
 ### Fixed
 
-- Head plugins reject out-of-vocabulary output IDs, colliding module names,
-  ambiguous manifest entries, and malformed score tensors before they can
-  silently change results. The built-in probe rejects unsupported settings.
-- Compose loads plugin weights under `torch.no_grad()`. Both backends load head
-  parameters and persistent buffers strictly: a missing, unexpected or
-  misshaped head tensor is refused. HF used to only warn and leave such a head
-  newly initialized. vLLM loads them before decoder-specific mappings.
-- `--built-in-adapters` composes next to head shadow streams: the built-ins take the
-  shadow streams after every manifest shadow stream. Heads used to be sorted behind them, so the
-  compose failed.
-- `Conversation` handles head turns: a recorded head turn joins the transcript
-  as text, so its marker no longer stays inside later prompts, and
-  `completion_payload` asks for one token for a head turn. Its prompt is built
-  like any other turn's, so under `PRESERVE_MIXED_HISTORY` a head reads the
-  history as it was served, earlier adapters included.
 - The default ASR model is pinned to its English-only Hub revision (`947f59a`).
   It loaded unpinned, so the Hub repo's 2026-10-21 multilingual release silently
   changed every transcript (now capitalized and punctuated) and broke the GPU
@@ -81,11 +70,10 @@ This project uses [semantic versioning](https://semver.org/).
 
 ### Known limitations
 
-- Neither backend checks where a head marker sits in a prompt built by hand:
-  a marker that is not last loses the head's verdict without an error. The
-  composed template and `Conversation` put it last. This affects every head
-  type, not ordinary adapter-only requests; see
-  [where a marker goes](docs/SHADOW_STREAM_API.md#where-a-marker-goes).
+- A head answers only when its control token is the prompt's last token. The
+  composed chat template and `Conversation` put it there. In a prompt built by
+  hand with the token elsewhere, the head's answer is lost without an error;
+  see [where a marker goes](docs/SHADOW_STREAM_API.md#where-a-marker-goes).
 
 ## [0.1.0] — MVP
 
