@@ -115,10 +115,12 @@ def _check(served, composed):
     assert gap_layer > 0.1 and gap_merge > 0.1, (gap_layer, gap_merge)
 
     seq = served["sequential"]
+    # The probe recorder (tests/shared/probe_recorder.py) stores each record's
+    # shadow stream under "slot", as the probe tests read it.
     by_shadow_stream = {}
     for shadow_stream, name in enumerate(HEADS, start=2):
         first, replay = seq[name]
-        assert [r["shadow_stream"] for r in first["records"]] == [shadow_stream]
+        assert [r["slot"] for r in first["records"]] == [shadow_stream]
         assert replay["records"] == first["records"]
         record, output = first["records"][0], first["outputs"][0]
         by_shadow_stream[shadow_stream] = record
@@ -144,10 +146,10 @@ def _check(served, composed):
 
     # One mixed batch: the same three head rows, and the SR request.
     mixed = served["mixed"]
-    assert sorted(r["shadow_stream"] for r in mixed["records"]) == [2, 3, 4]
+    assert sorted(r["slot"] for r in mixed["records"]) == [2, 3, 4]
     for record in mixed["records"]:
-        alone = by_shadow_stream[record["shadow_stream"]]
-        gap = gap_merge if record["shadow_stream"] == 4 else gap_layer
+        alone = by_shadow_stream[record["slot"]]
+        gap = gap_merge if record["slot"] == 4 else gap_layer
         assert (
             _dist(record["rewritten_label_logits"], alone["rewritten_label_logits"])
             < gap / 3
