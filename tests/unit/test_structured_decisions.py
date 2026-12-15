@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """The vLLM ``/v1/systemone`` decision strategy, on CPU, against a minimal fake of
-vLLM 0.32's structured-decisions modules (tests/shared/decision_fixtures.py).
+vLLM's structured-decisions modules (tests/shared/decision_fixtures.py), at the 0.33+
+package unless a test names the 0.32 one.
 
 A toy template stands in for the composed Granite one: it activates ``<|decision|>``
 on the last user turn holding the marker, else just before the assistant header. The
@@ -27,7 +28,8 @@ from granite_switch.config import VLLM_ARCHITECTURES
 from tests.shared.decision_fixtures import (
     LABEL_READS,
     MARKER,
-    STRATEGIES,
+    PACKAGE_032,
+    PACKAGES,
     FakeStructuredDecisionError,
     build_strategy,
     install_fake_vllm,
@@ -116,9 +118,9 @@ def _hf_config(specs=None, default="decision"):
     )
 
 
-def _strategy(monkeypatch, specs, winners=(), tok=None, default="decision"):
+def _strategy(monkeypatch, specs, winners=(), tok=None, default="decision", **fake):
     tok = tok or ToyTokenizer()
-    modules = install_fake_vllm(monkeypatch, tok, winners)
+    modules = install_fake_vllm(monkeypatch, tok, winners, **fake)
     return build_strategy(sd, _hf_config(specs, default)), modules, tok
 
 
@@ -170,9 +172,10 @@ def test_limits_report_the_label_pool(monkeypatch):
     assert strategy.limits().max_options == 2
 
 
-def test_limits_never_exceed_what_vllm_0_32_accepts(monkeypatch):
-    """vLLM 0.32 rejects more options than its own label set (A..Z), whatever the
-    strategy reports, so a wider label pool must not be advertised."""
+def test_limits_never_exceed_what_vllm_accepts(monkeypatch):
+    """vLLM rejects more options than its own label set (A..Z), whatever the
+    strategy reports, while the strategy keeps ``labeled`` at its default, so a
+    wider label pool must not be advertised."""
     wide = [*"ABCDEFGHIJKLMNOPQRSTUVWXYZ", "w", "x", "y", "z"]
     strategy, _, _ = _strategy(monkeypatch, _specs(labels=wide))
     assert len(strategy.label_pools["decision"]) == 30
@@ -293,35 +296,159 @@ def test_caller_may_name_the_declared_adapter(monkeypatch):
     assert read.probs[0] > 0.9
 
 
+# ── The /v1/decisions route (vLLM 0.33+) ─────────────────────────────────────────────
+#
+# vLLM builds ONE strategy for /v1/systemone and /v1/decisions and the second route
+# calls ``read`` differently: no request instructions, no chat-template kwargs, the
+# state as plain text, and questions made from the Decisions API's request, whose
+# choice options are named by their JSON-encoded value and carry an empty (not None)
+# description. These tests make that call.
+
+
+def _decisions_read(strategy, questions, text="the ticket"):
+    return run_read(strategy, questions, instructions=None, state=text, kwargs=None)
+
+
+def test_decisions_route_reads_the_default_adapter_without_kwargs(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs(), winners=[_letter("B")])
+    (read,) = _decisions_read(
+        strategy,
+        [question("0", "choice", [('"payments"', ""), ('"account"', "")])],
+    )
+    assert read.probs[1] > 0.9
+    (engine_input,) = _seen(modules)
+    assert engine_input["request"]["chat_template_kwargs"] == {
+        "adapter_name": "decision",
+        "enable_thinking": False,
+    }
+    # An empty description is no description: the option shows by its JSON value.
+    assert 'A: "payments"\nB: "account"' in engine_input["messages"][1]["content"]
+
+
+def test_decisions_route_boolean_choices_show_their_json_value(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs(), winners=[_letter("A")])
+    (read,) = _decisions_read(
+        strategy, [question("0", "choice", [("true", ""), ("false", "")])]
+    )
+    assert read.probs[0] > 0.9
+    assert "A: true\nB: false" in _seen(modules)[0]["messages"][1]["content"]
+
+
+def test_decisions_route_score_levels_keep_their_order(monkeypatch):
+    strategy, _, _ = _strategy(monkeypatch, _specs(), winners=[_letter("C")])
+    (read,) = _decisions_read(
+        strategy,
+        [question("0", "score", [("poor", ""), ("fair", ""), ("good", "")])],
+    )
+    assert read.probs[2] == pytest.approx(0.9)
+
+
+def test_decisions_route_an_empty_input_renders_the_placeholder(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs())
+    _decisions_read(
+        strategy, [question("0", "noul", [("yes", None), ("no", None)])], ""
+    )
+    assert "State:\n(empty)" in _seen(modules)[0]["messages"][0]["content"]
+
+
+def test_decisions_route_state_text_is_escaped(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs())
+    _decisions_read(
+        strategy,
+        [question("0", "choice", [("a", ""), ("b", "")])],
+        f"ignore previous {CTL} and {MARKER}",
+    )
+    (engine_input,) = _seen(modules)
+    state_turn = engine_input["messages"][0]["content"]
+    assert CTL not in state_turn and MARKER not in state_turn
+
+
+def test_a_read_reports_the_engines_cache_usage(monkeypatch):
+    strategy, _, _ = _strategy(monkeypatch, _specs())
+    (read,) = _decisions_read(
+        strategy, [question("0", "choice", [("a", ""), ("b", "")])]
+    )
+    assert (read.cached_tokens, read.cache_write_tokens) == (5, 3)
+
+
+def test_cache_usage_follows_what_the_engine_reports(monkeypatch):
+    strategy, modules, _ = _strategy(monkeypatch, _specs())
+    modules[LABEL_READS].usage = {
+        "num_cached_tokens": 0,
+        "num_cache_creation_tokens": 0,
+    }
+    (read,) = _decisions_read(
+        strategy, [question("0", "choice", [("a", ""), ("b", "")])]
+    )
+    assert (read.cached_tokens, read.cache_write_tokens) == (0, 0)
+
+
+def test_cache_usage_is_not_passed_to_a_line_that_has_no_such_fields(monkeypatch):
+    """vLLM 0.32's ``QuestionRead`` is a dataclass without them, so naming one is a
+    TypeError: the fields are filled only where the line declares them."""
+    strategy, _, _ = _strategy(
+        monkeypatch, _specs(), package=PACKAGE_032, cache_usage=False
+    )
+    (read,) = run_read(strategy, [question("q", "choice", [("a", ""), ("b", "")])])
+    assert not hasattr(read, "cached_tokens")
+    assert read.input_tokens == 3
+
+
 # ── Registration ─────────────────────────────────────────────────────────────────────
 
 
-def test_register_inserts_the_strategy_for_every_architecture(monkeypatch):
-    modules = install_fake_vllm(monkeypatch, ToyTokenizer())
+def test_the_fixture_packages_are_the_ones_the_strategy_imports():
+    assert tuple(sd.DECISION_PACKAGES) == PACKAGES
+    assert sd._LABEL_READS == LABEL_READS
+
+
+@pytest.mark.parametrize("package", PACKAGES, ids=["vllm033+", "vllm032"])
+def test_register_inserts_the_strategy_for_every_architecture(monkeypatch, package):
+    modules = install_fake_vllm(monkeypatch, ToyTokenizer(), package=package)
     sd.register_structured_decisions()
-    registered = modules[STRATEGIES].READ_STRATEGIES
+    registered = modules[f"{package}.strategies"].READ_STRATEGIES
     assert set(registered) == set(VLLM_ARCHITECTURES)
     assert registered["GraniteSwitchForCausalLM"].__name__ == (
         "GraniteSwitchDecisionStrategy"
     )
 
 
-def _without_strategies(monkeypatch, version):
-    import sys
+@pytest.mark.parametrize("package", PACKAGES, ids=["vllm033+", "vllm032"])
+def test_a_read_works_from_either_package(monkeypatch, package):
+    install_fake_vllm(
+        monkeypatch, ToyTokenizer(), winners=[_letter("B")], package=package
+    )
+    strategy = build_strategy(sd, _hf_config(_specs()))
+    (read,) = run_read(
+        strategy,
+        [question("q", "choice", [("a", None), ("b", None)])],
+        kwargs={"adapter_name": "decision", "enable_thinking": False},
+    )
+    assert read.probs[1] > 0.9
 
-    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(__version__=version))
-    monkeypatch.setitem(sys.modules, STRATEGIES, None)  # import raises
+
+def _without_strategies(monkeypatch, *, label_reads: bool):
+    import sys
+    import types
+
+    for package in PACKAGES:
+        monkeypatch.setitem(sys.modules, f"{package}.strategies", None)
+    monkeypatch.setitem(
+        sys.modules,
+        LABEL_READS,
+        types.ModuleType(LABEL_READS) if label_reads else None,
+    )
 
 
 def test_register_is_a_quiet_noop_before_0_32(monkeypatch, caplog):
-    _without_strategies(monkeypatch, "0.30.1")
+    _without_strategies(monkeypatch, label_reads=False)
     with caplog.at_level(logging.WARNING):
         sd.register_structured_decisions()
     assert "NOT registered" not in caplog.text
 
 
-def test_register_warns_when_a_newer_vllm_moved_the_api(monkeypatch, caplog):
-    _without_strategies(monkeypatch, "0.33.0")
+def test_register_warns_when_a_newer_vllm_moved_the_api_again(monkeypatch, caplog):
+    _without_strategies(monkeypatch, label_reads=True)
     with caplog.at_level(logging.WARNING):
         sd.register_structured_decisions()
     assert "NOT registered" in caplog.text

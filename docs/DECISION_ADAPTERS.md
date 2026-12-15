@@ -2,9 +2,11 @@
 
 A decision adapter answers a labelled question with one token: the reply's first
 token is read over the option labels and softmaxed. vLLM 0.32+ serves such reads on
-its native `/v1/systemone` route; Granite Switch plugs its adapters into that route
-through `granite_switch.vllm.structured_decisions` (a `vllm.general_plugins` entry
-point, installed with the package).
+its native `/v1/systemone` route, and 0.33+ on `/v1/decisions` too (the OpenAI
+Decisions API). Granite Switch plugs its adapters into both through
+`granite_switch.vllm.structured_decisions` (a `vllm.general_plugins` entry point,
+installed with the package): vLLM builds one read strategy per server and both routes
+use it, so a checkpoint that declares a decision adapter needs nothing extra.
 
 Granite Switch keeps **no adapter-specific knowledge in code**. How an adapter is
 asked — its marker, its turns, how options are written, its labels, which question
@@ -52,7 +54,7 @@ Quote `"yes"` and `"no"`: YAML reads them unquoted as booleans.
 | `activation` | `marker`, `start` or `generation` (see the comment above). The composer derives it from the adapter and refuses a block that disagrees. |
 | `messages` | The turns of one question, in order. Roles `user`/`assistant`; the last must be `user`. `{options}` exactly once; `{marker}` at most once, in a user turn (required for `marker` activation). Literal braces are `{{` / `}}`. |
 | `option_line` | `{label}` and `{text}`, once each. `{text}` is the option's description, else its `fallback_text`, else its name. |
-| `labels` | `letters` (A..Z), or a list of at least two single-token strings in the order the adapter was trained on. On vLLM 0.32 at most 26 of them are ever used (see section 5). |
+| `labels` | `letters` (A..Z), or a list of at least two single-token strings in the order the adapter was trained on. At most 26 of them are ever used (see section 5). |
 | `question_types.<type>.order` | Optional, `noul` only: the order its `"yes"`/`"no"` options are rendered in. Default: vLLM's order (`yes` first). |
 | `question_types.<type>.fallback_text` | Optional. Text for an option with no description, by option name. An option it does not name, or every option when it is omitted, falls back to its name (a `noul` question then shows `yes` / `no`). Omitting it is never an error, so set it when the adapter was trained on other text, as the 4.1-8b one was (`No / false`, `Yes / true`). |
 
@@ -130,14 +132,66 @@ startup.
 `diagnostics.<question>.label_mass` is the probability the model put on the option
 labels; near 1.0 means the adapter is active and the layout matches its training.
 
-## 5. Limits on vLLM 0.32
+### `/v1/decisions` (vLLM 0.33+)
+
+The same adapter answers the OpenAI Decisions API, with no extra setup:
+
+```bash
+curl -s localhost:8000/v1/decisions -H 'Content-Type: application/json' -d '{
+  "model": "./granite-switch-decision",
+  "input": "My payouts have failed three times.",
+  "questions": [{"type": "choice", "name": "queue",
+    "instructions": "Which team should handle this ticket?",
+    "choices": [{"value": "payments", "description": "Payout failures and refunds"},
+                {"value": "account", "description": "Login and account access"}]}]}'
+```
+
+Its answers are a list in question order, each with `type`, `name` and, per type,
+`choice` plus `probabilities` (a list of `{value, probability}`), `probability` (a
+`predicate`'s chance of yes) or `score` plus per-level `probabilities`; `confidence`
+is the chosen option's probability times `label_mass`. `usage` carries
+`input_tokens_details.cached_tokens`, the part of the prompt the prefix cache served.
+
+A `choice` is read like a `choice` on every line. What a `predicate` and a `score`
+become depends on the vLLM line:
+
+| vLLM | `predicate` | `score` |
+|---|---|---|
+| 0.33, 0.34 | a `choice` between `false` and `true` (the answer is `true`'s probability) | a `choice` between its level labels |
+| 0.35+ | the adapter's `noul` read, as on `/v1/systemone` | the adapter's `score` read, as on `/v1/systemone` |
+
+So on 0.33 and 0.34 these questions use the adapter's `choice` layout, never its
+`noul` layout (`order`, `fallback_text`: the `No / false`, `Yes / true` text it was
+trained on), and an adapter whose `question_types` omit `choice` answers them with a
+400. Use 0.35+ for yes/no and scored questions on `/v1/decisions`, or `/v1/systemone`
+on any line. Where the two routes build the same read (a described choice on any
+line, a predicate or score on 0.35+) the same state, instructions and option text
+give the same probabilities. The differences:
+
+- **Always the default decision adapter.** The route carries no `chat_template_kwargs`,
+  and vLLM rejects a request that adds unknown fields, so there is no way to name
+  another adapter or to set `enable_thinking`. A checkpoint with several decision
+  adapters serves the others on `/v1/systemone` only.
+- **No request-level instructions and text input only.** Put any context in `input`
+  (a string, or user messages of text); an adapter whose spec sets
+  `request_instructions: system` never receives any on this route.
+- **Choice values are strings or booleans, shown as JSON.** An option with no
+  `description` is rendered by its JSON value, so a string appears in quotes
+  (`A: "payments"`) and a boolean as `true`/`false`. The adapter was trained on the
+  layout in its `io.yaml`; give every choice a `description` to render the same text
+  the other route renders from `criteria`.
+- **The same caps.** A question has at most 26 options, whatever the schema allows
+  (it accepts up to 255 choices), and a `score` at most 10 levels. A request over a cap
+  is a 400, as on `/v1/systemone` (section 5).
+
+## 5. Limits
 
 vLLM checks every question before the strategy reads it. Its `build_question` caps a
 question at `min(max_options, len(label_set))`, where `max_options` comes from the
 strategy's `limits()` (read once at server start) and `label_set` is vLLM's own label
-set for the question type:
+set for the question type, the same on every supported line (0.32 through 0.35):
 
-| Type | vLLM 0.32 `label_set` | Most options a question can have |
+| Type | vLLM `label_set` | Most options a question can have |
 |---|---|---|
 | `choice` | A..Z | 26 |
 | `score` | digits 0..9 | 10 levels |
@@ -145,17 +199,17 @@ set for the question type:
 
 A larger question is refused with a 400 ("at most N options for this model"), whatever
 labels the adapter's spec declares. The strategy therefore reports
-`max_options = min(widest label set, 26)`, so it never advertises options vLLM 0.32
+`max_options = min(widest label set, 26)`, so it never advertises options vLLM
 cannot serve. A spec with fewer labels than that is enforced per question when it is
 rendered ("only N labels").
 
 Supporting more than 26 options takes three steps:
 
-1. **Move to vLLM 0.33.** Raise the `vllm` extra and the `dev-latest` group past
-   `<0.33`, and import the strategies from their new 0.33 location (see section 6).
-   Return `DecisionLimits(..., labeled=False)`
-   from `limits()`: the strategy labels options itself, and that flag makes vLLM cap a
-   question at `max_options` alone instead of at its own `label_set`.
+1. **Drop vLLM 0.32, and return `DecisionLimits(..., labeled=False)`** from
+   `limits()`. 0.33 added the flag: the strategy labels options itself, and it makes
+   vLLM cap a question at `max_options` alone instead of at its own `label_set`. 0.32
+   has no such field, and the strategy runs on 0.32 too, so this waits until the
+   `vllm` extra's floor passes 0.32 (or is gated on the field existing).
 2. **Declare a wider label set the adapter was trained on.** Give the `decision:`
    block an explicit `labels` list (or a new label scheme) with more than 26
    single-token labels, in the adapter's trained order. Confirm with whoever trained
@@ -167,40 +221,33 @@ Supporting more than 26 options takes three steps:
 
 ## 6. vLLM versions
 
-The decision strategy supports **vLLM 0.32 only**, the line the `vllm` extra's
-`<0.33` ceiling allows. `register_structured_decisions` runs in every Granite Switch
-vLLM server and behaves per line:
+The decision strategy supports **vLLM 0.32 through 0.35**, every line of the `vllm`
+extra that has the structured-decisions API. `register_structured_decisions` runs in
+every Granite Switch vLLM server and behaves per line:
 
 | vLLM | Behaviour |
 |---|---|
 | < 0.32 | No structured-decisions API: registration is a silent no-op. |
-| 0.32 | The strategy registers for every Granite Switch architecture. |
-| ≥ 0.33 | The strategies module has moved, so the import fails. Registration logs a **warning** that the strategy is NOT registered, and `/v1/systemone` does not serve decision adapters. |
+| 0.32 | `/v1/systemone` only. The strategy registers from `vllm.entrypoints.generate.structured_decisions`. |
+| 0.33 – 0.35 | `/v1/systemone` and `/v1/decisions`, both from the one strategy. It registers from `vllm.entrypoints.openai.decisions`, where 0.33 moved the modules and added the second route. |
 
-On 0.33 the strategy warns and does not fail, on purpose. The plugin loads in every
-Granite Switch server, and most declare no decision adapter, so failing would break
-ordinary serving for an opt-in feature. At plugin load the model config does not
-exist yet, so the plugin cannot tell whether this checkpoint declares decision
-adapters. Only an install outside the `<0.33` pin (for example `--no-deps`) reaches
-this path, and the warning names it.
+The strategy finds the API by import, newest package first, never by version number.
+0.33 moved `strategies.py` and `question_types.py` with the API the strategy uses
+unchanged: `NextTokenStrategy`'s `_tokenizer`, `_read_request`, `_render`,
+`_read_input`, `_sampling_params` and `read` keep their signatures, `ReadContext`
+keeps its fields, and `vllm.entrypoints.generate.label_reads` stays where it was.
+Through 0.35 the changes are additions only (an optional `slot` on `QuestionRead`, an
+optional `slots` keyword on `next_token_label_reads`, `DecisionLimits.labeled`, a
+new `SlotLMStrategy`). `/v1/decisions` also reads `cached_tokens` and
+`cache_write_tokens` off each `QuestionRead`, which 0.33 added and 0.32 lacks; the
+strategy fills them from the engine's counters where the line declares them, and
+leaves them out where it does not.
 
-0.33 support is deliberately not added ahead of the repo's own vLLM 0.33 bump.
-Importing the new path alone would claim support for a vLLM line on which neither
-this strategy nor the model backend has GPU evidence. The bump itself is small; this
-is what vLLM v0.33.0 changes for the strategy:
-
-- `strategies.py` and `question_types.py` move from
-  `vllm.entrypoints.generate.structured_decisions` to
-  `vllm.entrypoints.openai.decisions`. Import the 0.33 path first, then fall back to
-  the 0.32 one.
-- The API the strategy subclasses is unchanged. `NextTokenStrategy`'s `_tokenizer`,
-  `_read_request`, `_render`, `_read_input`, `_sampling_params` and `read` keep their
-  signatures. `ReadContext` keeps its fields and `prompt_tail` is identical.
-  `QuestionRead` gains only an optional `slot`. `LABELS`, `StructuredDecisionError`
-  and `label_softmax` stay in `question_types`.
-- `vllm.entrypoints.generate.label_reads.next_token_label_reads` does not move. It
-  gains only an optional `slots` keyword.
-- `DecisionLimits` gains `labeled: bool = True`, and `build_question` takes
-  `labeled`. With `labeled=False` a question is capped at `max_options` alone (see
-  section 5).
-- Run the request battery on 0.33 on a GPU before the `vllm` extra's ceiling moves.
+If a later vLLM moves the modules again, registration logs a **warning** that the
+strategy is NOT registered, and neither route serves decision adapters:
+that is the case where `label_reads` (which arrived with the API in 0.32) is still
+importable but neither package is. It warns and does not fail, on purpose. The
+plugin loads in every Granite Switch server, and most declare no decision adapter,
+so failing would break ordinary serving for an opt-in feature. At plugin load the
+model config does not exist yet, so the plugin cannot tell whether this checkpoint
+declares decision adapters.

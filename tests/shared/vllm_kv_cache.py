@@ -14,6 +14,11 @@ Two APIs, because vLLM 0.29 deleted the first:
 * 0.29+: ``compute_layer_kv_cache_shape_bytes(spec, num_blocks)``, a module
   function returning ``(B, H, N, C)`` with C in BYTES rather than elements.
 
+The layer hands over its ``spec`` differently too: ``Attention.get_kv_cache_spec``
+on 0.29-0.34, and ``Attention.get_kv_cache_config`` on 0.35+, which returns a
+``KVCacheLayerConfig`` whose ``.spec`` is what the old method returned. The two
+names never coexist, so the newer one is asked for first.
+
 The two are provably equal for dense bf16 attention, which is why this is a port
 and not a guess. FlashAttention returns
 ``(num_blocks, num_kv_heads, block_size, 2 * head_size)``; for a
@@ -92,7 +97,11 @@ def kv_cache_shape(attn, vllm_config, num_blocks: int, block_size: int):
         "compute_layer_kv_cache_shape_bytes"
     )
 
-    spec = attn.get_kv_cache_spec(vllm_config)
+    if hasattr(attn, "get_kv_cache_config"):  # 0.35+
+        layer_config = attn.get_kv_cache_config(vllm_config)
+        spec = None if layer_config is None else layer_config.spec
+    else:
+        spec = attn.get_kv_cache_spec(vllm_config)
     assert spec is not None, (
         f"{attn.layer_name} contributes no KV cache; it cannot be set up here"
     )

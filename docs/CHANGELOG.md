@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **vLLM 0.33, 0.34 and 0.35 support.** The `vllm` extra now accepts vLLM 0.26 through 0.35.
+- **Decision adapters on `/v1/systemone` and `/v1/decisions` for vLLM 0.33-0.35.** vLLM 0.33
+  moved the structured-decisions modules to `vllm.entrypoints.openai.decisions` and added the
+  OpenAI Decisions API (`/v1/decisions`); the decision strategy now registers from either
+  package, so decision adapters are served on every line from 0.32, and on both routes from
+  0.33. `/v1/decisions` reports the engine's prefix-cache counters in its `usage`. See
+  `docs/DECISION_ADAPTERS.md`.
+
 ## 0.1.2 (2026-12)
 
 ### New
