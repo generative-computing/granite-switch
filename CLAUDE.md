@@ -160,7 +160,7 @@ from granite_switch.composer import GraniteSwitchComposer
 **All `.md` documentation files MUST go in a `docs/` directory:**
 
 - **Root-level docs (`docs/`)**: Cross-implementation documentation, guides, and architecture docs
-- **Exceptions**: Only `CLAUDE.md`, `README.md` and `CHANGELOG.md` may be at the repository root
+- **Exceptions**: Only `CLAUDE.md`, `README.md`, `CHANGELOG.md` and `CONTRIBUTING.md` may be at the repository root
 - **Changelog**: the root `CHANGELOG.md` is the project's only changelog; add release notes there, never in a new file under `docs/`
 
 ### Test Files (Python)
