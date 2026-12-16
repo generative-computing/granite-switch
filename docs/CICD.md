@@ -143,6 +143,31 @@ make test-hf         # hf only
 
 ---
 
+## Manual: Adapter Benchmark
+
+The adapter benchmark measures a commit's embedded adapters: each adapter's gain
+ratio (how much of the adapter's gain over the base model granite-switch keeps) and
+its speedups. It runs from `adapter-benchmark.yaml` on the same self-hosted `gpu`
+runner as the GPU tests, one job per vLLM leg (the `dev` and `dev-latest`
+dependency groups). The benchmark itself lives in the runner's image; this
+repository carries only its workflow files.
+
+**Trigger:** a `/benchmark` comment on a pull request (`benchmark-command.yaml`,
+Maintain or Admin role only), or `workflow_dispatch`. Both run the workflow from the
+default branch, so a pull request cannot change how it is measured.
+`/benchmark --leg vllmNN` runs one leg, and `--limit N` runs a smoke of N rows per
+eval set, which is never recorded.
+
+**Output:** per leg, a commit status and a PR comment with the outcome, and the
+regression report with a commit status of its own. Like the run's log, both carry
+relative values only (gain ratios and speedups), never raw scores.
+
+The three files (`adapter-benchmark.yaml`, `benchmark-command.yaml`,
+`.github/scripts/benchmark_command.sh`) are copied from the GPU runner's repository,
+as the GPU test workflow is: edit them there.
+
+---
+
 ## Coverage
 
 CI runs tests with `pytest-cov` and uploads `coverage.xml` to [Codecov](https://codecov.io). Codecov posts a per-PR diff comment showing which lines added in the PR are covered.
