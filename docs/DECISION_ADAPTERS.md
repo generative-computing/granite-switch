@@ -50,7 +50,7 @@ Quote `"yes"` and `"no"`: YAML reads them unquoted as booleans.
 | Key | Meaning |
 |---|---|
 | `activation` | `marker`, `start` or `generation` (see the comment above). The composer derives it from the adapter and refuses a block that disagrees. |
-| `messages` | The turns of one question, in order. Roles `user`/`assistant`; the last must be `user`. `{options}` exactly once; `{marker}` at most once, in a user turn (required for `marker` activation). Literal braces are `{{` / `}}`. |
+| `messages` | The turns of one question, in order. Roles `user`/`assistant`; the last must be `user`. `{options}` exactly once; `{marker}` at most once, in a user turn (required for `marker` activation). To write a literal brace, type it twice. |
 | `option_line` | `{label}` and `{text}`, once each. `{text}` is the option's description, else its `fallback_text`, else its name. |
 | `labels` | `letters` (A..Z), or a list of at least two single-token strings in the order the adapter was trained on. On vLLM 0.32 at most 26 of them are ever used (see section 5). |
 | `question_types.<type>.order` | Optional, `noul` only: the order its `"yes"`/`"no"` options are rendered in. Default: vLLM's order (`yes` first). |
