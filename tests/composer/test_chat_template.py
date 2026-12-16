@@ -604,6 +604,288 @@ class TestEndToEndAdapterConfigToRender:
 
 
 # ---------------------------------------------------------------------------
+# Role-header aLoRA (alora_invocation_tokens = the user role header)
+# ---------------------------------------------------------------------------
+
+_USER_HEADER = "<|start_of_role|>user<|end_of_role|>"
+_ROLE_MARKER = "<|start_of_role|>"
+
+
+def _hf_tojson(x, ensure_ascii=False, indent=None, separators=None, sort_keys=False):
+    # HF registers this filter in apply_chat_template. Jinja's builtin returns
+    # Markup, and str + Markup HTML-escapes the str, which the tools / documents
+    # system message would then show; HF's (and so vLLM's) render never does.
+    return json.dumps(
+        x,
+        ensure_ascii=ensure_ascii,
+        indent=indent,
+        separators=separators,
+        sort_keys=sort_keys,
+    )
+
+
+def _plain_render(template, **kwargs):
+    env = Environment()
+    env.filters["tojson"] = _hf_tojson
+    return env.from_string(template).render(**kwargs)
+
+
+def _hf_like_render(template, **kwargs):
+    """Render the way HF ``apply_chat_template`` does (sandbox, trim/lstrip, its tojson)."""
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    env = ImmutableSandboxedEnvironment(
+        trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols"]
+    )
+    env.filters["tojson"] = _hf_tojson
+    return env.from_string(template).render(**kwargs)
+
+
+class TestRoleHeaderAloraPlacement:
+    """An aLoRA whose invocation tokens are the user role header activates, in
+    PEFT and vLLM aLoRA, at the LAST occurrence of that header in the prompt.
+    The composed template must put the control token there, in place of the
+    header's role marker, so that the runtime swap (control token -> first
+    invocation token, the role marker) restores the base render exactly."""
+
+    _ROLE_HEADER = os.path.join(_FIXTURES, "role_header_adapter")
+    _ANSWERABILITY = os.path.join(_FIXTURES, "answerability_adapter")
+    _CONTEXT_REL = os.path.join(_FIXTURES, "context_relevance_adapter")
+    _SUMMARIZATION = os.path.join(_FIXTURES, "summarization_adapter")
+    _TOKEN = "<|router|>"
+
+    _DECODE_MAP = {
+        (100264, 882, 100265): _USER_HEADER,
+        (100264, 78191, 100265): "<|start_of_role|>assistant<|end_of_role|>",
+        (100264,): _ROLE_MARKER,
+        (27, 9998): "<context>",
+        (27,): "<",
+    }
+
+    def _compose(self, extra=()):
+        tokenizer = _FixtureTokenizer(_GRANITE_TEMPLATE, dict(self._DECODE_MAP))
+        configure_chat_template(
+            tokenizer, [(self._ROLE_HEADER, "router", "alora"), *extra]
+        )
+        return tokenizer
+
+    def _assert_at_last_header(self, rendered, base):
+        """Token at the base render's last user header; swap restores base."""
+        assert rendered.count(self._TOKEN) == 1, rendered
+        assert rendered.index(self._TOKEN) == base.rindex(_USER_HEADER)
+        assert rendered.replace(self._TOKEN, _ROLE_MARKER) == base
+
+    _CASES = {
+        "single_turn": dict(messages=[{"role": "user", "content": "Pick one."}]),
+        "multi_turn_with_system": dict(
+            messages=[
+                {"role": "system", "content": "You are helpful."},
+                {"role": "user", "content": "first question"},
+                {"role": "assistant", "content": "first answer"},
+                {
+                    "role": "user",
+                    "content": "Question:\nwhich?\n\nOptions:\nA: x\nB: y",
+                },
+            ]
+        ),
+        # The 4.1 template writes a user header before a group of tool results,
+        # so the last rendered user header is the tool group's, not the user's.
+        "tool_results_after_last_user": dict(
+            messages=[
+                {"role": "user", "content": "weather in Paris?"},
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": "get_weather",
+                                "arguments": {"c": "Paris"},
+                            }
+                        }
+                    ],
+                },
+                {"role": "tool", "content": '{"t": 21}'},
+                {"role": "tool", "content": '{"t": 22}'},
+            ],
+            tools=[{"type": "function", "function": {"name": "get_weather"}}],
+        ),
+        "documents_and_parts_content": dict(
+            messages=[
+                {"role": "user", "content": [{"type": "text", "text": "summarize"}]},
+                {"role": "assistant", "content": "ok"},
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "Question: a or b?"}],
+                },
+            ],
+            documents=[{"doc_id": 1, "text": "a document"}],
+        ),
+    }
+
+    @pytest.mark.parametrize("case", sorted(_CASES))
+    @pytest.mark.parametrize("renderer", ["plain", "hf_like"])
+    def test_token_replaces_last_user_header_marker(self, case, renderer):
+        tokenizer = self._compose()
+        render = _plain_render if renderer == "plain" else _hf_like_render
+        kwargs = dict(self._CASES[case], add_generation_prompt=True)
+        rendered = render(tokenizer.chat_template, adapter_name="router", **kwargs)
+        self._assert_at_last_header(rendered, render(_GRANITE_TEMPLATE, **kwargs))
+        # The adapter must not also fire at the assistant header (fallback).
+        assert rendered.endswith("<|start_of_role|>assistant<|end_of_role|>")
+
+    @pytest.mark.parametrize("case", sorted(_CASES))
+    def test_no_adapter_render_is_byte_identical(self, case):
+        tokenizer = self._compose()
+        kwargs = dict(self._CASES[case], add_generation_prompt=True)
+        assert _plain_render(tokenizer.chat_template, **kwargs) == (
+            _plain_render(_GRANITE_TEMPLATE, **kwargs)
+        )
+        assert _hf_like_render(tokenizer.chat_template, **kwargs) == (
+            _hf_like_render(_GRANITE_TEMPLATE, **kwargs)
+        )
+
+    def test_other_adapters_unchanged_by_role_header_adapter(self):
+        """LoRA prefix, Pass 1/2 and the assistant-header fallback render exactly
+        as they do in a checkpoint without the role-header adapter."""
+        others = [
+            (self._ANSWERABILITY, "answerability", "alora"),
+            (self._CONTEXT_REL, "context_relevance", "alora"),
+            (self._SUMMARIZATION, "summarization", "lora"),
+        ]
+        with_router = self._compose(extra=others)
+        without = _FixtureTokenizer(_GRANITE_TEMPLATE, dict(self._DECODE_MAP))
+        configure_chat_template(without, others)
+        messages = [
+            {"role": "user", "content": "<context>docs</context>"},
+            {"role": "assistant", "content": "a"},
+            {"role": "user", "content": "<context>more</context> question"},
+        ]
+        for name in ("answerability", "context_relevance", "summarization"):
+            kwargs = dict(
+                messages=messages, add_generation_prompt=True, adapter_name=name
+            )
+            assert _plain_render(with_router.chat_template, **kwargs) == (
+                _plain_render(without.chat_template, **kwargs)
+            ), name
+            assert _hf_like_render(with_router.chat_template, **kwargs) == (
+                _hf_like_render(without.chat_template, **kwargs)
+            ), name
+
+    def test_no_user_header_means_no_token(self):
+        """PEFT does not activate when the invocation never occurs; neither may
+        the switch (and in particular not at the assistant header)."""
+        tokenizer = self._compose()
+        kwargs = dict(
+            messages=[
+                {"role": "system", "content": "sys"},
+                {"role": "assistant", "content": "hello"},
+            ],
+            add_generation_prompt=True,
+        )
+        rendered = _plain_render(
+            tokenizer.chat_template, adapter_name="router", **kwargs
+        )
+        assert self._TOKEN not in rendered
+        assert rendered == _plain_render(_GRANITE_TEMPLATE, **kwargs)
+
+    def test_header_in_message_content_counts_as_last_occurrence(self):
+        """The header literal inside content tokenizes to the same special
+        tokens, so PEFT sees it as an occurrence too; the placement follows the
+        rendered text, not the message roles."""
+        tokenizer = self._compose()
+        kwargs = dict(
+            messages=[
+                {"role": "user", "content": "real turn"},
+                {"role": "assistant", "content": "quoted " + _USER_HEADER + " header"},
+            ],
+            add_generation_prompt=True,
+        )
+        rendered = _plain_render(
+            tokenizer.chat_template, adapter_name="router", **kwargs
+        )
+        self._assert_at_last_header(
+            rendered, _plain_render(_GRANITE_TEMPLATE, **kwargs)
+        )
+
+    def test_adapter_map_records_role_header_site(self):
+        tokenizer = self._compose()
+        assert "'invocation_site': 'role_header'" in tokenizer.chat_template
+        assert "set _gs_role_body" in tokenizer.chat_template
+
+    def test_template_without_role_header_adapter_is_not_wrapped(self):
+        tokenizer = _FixtureTokenizer(_GRANITE_TEMPLATE, dict(self._DECODE_MAP))
+        configure_chat_template(
+            tokenizer, [(self._CONTEXT_REL, "context_relevance", "alora")]
+        )
+        assert "_gs_role_body" not in tokenizer.chat_template
+        assert "invocation_site': " not in tokenizer.chat_template
+
+    def test_chatml_role_header_invocation_rejected(self):
+        with patch(_PATCH_TARGET, return_value="<|im_start|>user\n"):
+            tokenizer = _MarkerTokenizer(chat_template=_CHATML_TEMPLATE)
+            with pytest.raises(ValueError, match="granite_format"):
+                configure_chat_template(tokenizer, [("/path/a", "router", "alora")])
+
+
+class TestMarkupInvocationCheck:
+    """An aLoRA invocation that contains chat-template markup can be placed
+    only when it is the user role header or the start of the assistant
+    generation prompt. Any other markup is never found in message content and
+    would silently take the generation-prompt fallback, so composing it fails
+    loudly instead. Invocations without markup are unaffected."""
+
+    @staticmethod
+    def _compose(template, invocation_text):
+        with patch(_PATCH_TARGET, return_value=invocation_text):
+            tokenizer = _MarkerTokenizer(chat_template=template)
+            configure_chat_template(tokenizer, [("/path/a", "router", "alora")])
+        return tokenizer
+
+    @pytest.mark.parametrize(
+        "invocation_text",
+        [
+            "<|start_of_role|>system<|end_of_role|>",  # another role's header
+            "<|start_of_role|>user",  # part of the user header
+            "<|end_of_role|>",  # role close marker alone
+            "<|start_of_role|>user<|end_of_role|>### DECISION",  # header + text
+            "<|end_of_text|>\n<|start_of_role|>user<|end_of_role|>",  # turn boundary
+        ],
+    )
+    def test_granite_unplaceable_markup_rejected(self, invocation_text):
+        with pytest.raises(ValueError, match="chat-template markup"):
+            self._compose(_GRANITE_TEMPLATE, invocation_text)
+
+    @pytest.mark.parametrize(
+        "invocation_text",
+        ["<|im_start|>system\n", "<|im_end|>\n<|im_start|>user\n"],
+    )
+    def test_chatml_unplaceable_markup_rejected(self, invocation_text):
+        with pytest.raises(ValueError, match="chat-template markup"):
+            self._compose(_CHATML_TEMPLATE, invocation_text)
+
+    @pytest.mark.parametrize(
+        "invocation_text",
+        [
+            "<guardian>",  # in-content text, no markup
+            "<|start_of_role|>assistant<|end_of_role|>",  # generation prompt
+            "<|start_of_role|>",  # a prefix of the generation prompt
+            "<|start_of_role|>user<|end_of_role|>",  # role-header placement
+        ],
+    )
+    def test_granite_placeable_invocations_compose(self, invocation_text):
+        tokenizer = self._compose(_GRANITE_TEMPLATE, invocation_text)
+        assert "<|router|>" in tokenizer.chat_template
+
+    @pytest.mark.parametrize(
+        "invocation_text", ["<guardian>", "<|im_start|>assistant\n"]
+    )
+    def test_chatml_placeable_invocations_compose(self, invocation_text):
+        tokenizer = self._compose(_CHATML_TEMPLATE, invocation_text)
+        assert "<|router|>" in tokenizer.chat_template
+
+
+# ---------------------------------------------------------------------------
 # ChatML (Granite 4.2) render-level tests
 # ---------------------------------------------------------------------------
 

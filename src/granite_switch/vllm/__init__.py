@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """vLLM backend for Granite Switch model."""
 
-__version__ = "0.1.0"
+# Single source of truth: the installed package metadata (pyproject.toml `version`).
+from granite_switch import __version__
 
 # Export main classes
 from granite_switch.config import (

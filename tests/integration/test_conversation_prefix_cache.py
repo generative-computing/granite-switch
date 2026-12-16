@@ -19,7 +19,7 @@ the checkpoint must really be ``switch_type=multi`` with >=2 aLoRA adapters; the
 trace hook must have fired; prefix caching must really be on (queries > 0); and
 turn 2 under PRESERVE must really carry two control tokens.
 
-Markers: slow + requires_model + gpu, gated on ``GRANITE_SWITCH_E2E_MODELS=1``.
+Markers: slow + requires_model + gpu + release (run with ``pytest -m release``).
 
 STATUS: green on 1x A100 (vLLM 0.19.x, granite-4.1-3b + granitelib-rag aLoRA).
 Measured there: PRESERVE recomputed 24 of 104 turn-2 positions against
@@ -58,11 +58,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.requires_model,
     pytest.mark.gpu,
-    pytest.mark.skipif(
-        os.environ.get("GRANITE_SWITCH_E2E_MODELS") != "1",
-        reason="composes and serves a real ~3B checkpoint; set "
-        "GRANITE_SWITCH_E2E_MODELS=1",
-    ),
+    pytest.mark.release,
 ]
 
 

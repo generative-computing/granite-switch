@@ -344,20 +344,25 @@ class TestBuildSubstituteTokenIds:
 
         assert subs == [42]
 
-    def test_probe_uses_its_own_substitute(self):
-        adapters = [("/b", "code", "lora", None), (None, "safety", "probe", None)]
+    def test_head_uses_its_own_substitute(self):
+        adapters = [
+            ("/b", "code", "lora", None),
+            (None, "safety", "probe", None),
+        ]
 
         subs = build_substitute_token_ids(
-            adapters, lora_substitute_id=42, probe_slot_substitute_id=9
+            adapters, lora_substitute_id=42, head_substitute_id=9, head_names={"safety"}
         )
 
         assert subs == [42, 9]
 
-    def test_probe_without_its_substitute_raises(self):
+    def test_head_without_its_substitute_raises(self):
         adapters = [(None, "safety", "probe", None)]
 
-        with pytest.raises(ValueError, match="probe_slot_substitute_id"):
-            build_substitute_token_ids(adapters, lora_substitute_id=42)
+        with pytest.raises(ValueError, match="head_substitute_id"):
+            build_substitute_token_ids(
+                adapters, lora_substitute_id=42, head_names={"safety"}
+            )
 
 
 class TestConfigureChatTemplate:

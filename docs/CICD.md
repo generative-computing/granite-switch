@@ -143,14 +143,41 @@ make test-hf         # hf only
 
 ---
 
+## Manual: Adapter Benchmark
+
+The adapter benchmark measures a commit's embedded adapters: each adapter's gain
+ratio (how much of the adapter's gain over the base model granite-switch keeps) and
+its speedups. It runs from `adapter-benchmark.yaml` on the same self-hosted `gpu`
+runner as the GPU tests, one job per vLLM leg (the `dev` and `dev-latest`
+dependency groups). The benchmark itself lives in the runner's image; this
+repository carries only its workflow files.
+
+**Trigger:** a `/benchmark` comment on a pull request (`benchmark-command.yaml`,
+Maintain or Admin role only), or `workflow_dispatch`. Both run the workflow from the
+default branch, so a pull request cannot change how it is measured.
+`/benchmark --leg vllmNN` runs one leg, and `--limit N` runs a smoke of N rows per
+eval set, which is never recorded.
+
+**Output:** per leg, a commit status and a PR comment with the outcome, and the
+regression report with a commit status of its own. Like the run's log, both carry
+relative values only (gain ratios and speedups), never raw scores.
+
+The three files (`adapter-benchmark.yaml`, `benchmark-command.yaml`,
+`.github/scripts/benchmark_command.sh`) are copied from the GPU runner's repository,
+as the GPU test workflow is: edit them there.
+
+---
+
 ## Coverage
 
 CI runs tests with `pytest-cov` and uploads `coverage.xml` to [Codecov](https://codecov.io). Codecov posts a per-PR diff comment showing which lines added in the PR are covered.
 
 **Coverage is scoped** in `pyproject.toml` under `[tool.coverage.run]`: `source = ["granite_switch"]`
-with the `hf`, `vllm`, `composer`, and `tutorials` subpackages **omitted**. Those need a GPU, real
+with the `hf`, `vllm`, `composer`, and `tutorials` subpackages **omitted**, and the probe head
+type's vLLM module (`shadow_streams/types/probe/vllm_head.py`), whose forward needs CUDA. Those need a GPU, real
 model checkpoints, or dependencies CI doesn't install, and are covered on the GPU cluster instead
-(see [Manual: GPU Tests](#manual-gpu-tests)). Without the omit list the CI number would be diluted
+(see [Manual: GPU Tests](#manual-gpu-tests)). The rest of `shadow_streams/` is backend-free and tested
+in `tests/unit/`. Without the omit list the CI number would be diluted
 to ~1% by thousands of lines the unit suite can never reach; with it, the reported percentage
 reflects only the code the unit suite is actually responsible for.
 
@@ -249,8 +276,17 @@ behind its Hub repo.
 - `tests/composer/test_selective_download.py::TestRealHubMetadata`: the published
   adapter repos' layout, against the live Hub.
 - `tests/hf/test_quantization.py`: the quantization libraries on a real
-  checkpoint. Its `GRANITE_SWITCH_E2E_MODELS=1` gate is opened by
-  `tests/conftest.py` whenever `-m` selects `release`.
+  checkpoint.
+- The MultiSwitch real-checkpoint tests, which compose a real `granite-4.1-3b`
+  with real adapter libraries:
+  `tests/hf/test_multi_switch_real_checkpoint.py`,
+  `tests/integration/test_multi_switch_vllm_generate.py`,
+  `tests/integration/test_multi_switch_serving_e2e.py`,
+  `tests/integration/test_multi_switch_alora_cache.py`,
+  `tests/integration/test_conversation_prefix_cache.py` and
+  `tests/vllm/test_pipeline_parallelism_equivalence.py` (2 GPUs).
+  `tests/integration/test_conversation_concurrency.py` stays out: it never
+  composes a checkpoint and needs one pre-built at `GRANITE_SWITCH_CONV_DIR`.
 
 **The rest of a breadth matrix** is release-only too: PR runs keep one
 representative case.
