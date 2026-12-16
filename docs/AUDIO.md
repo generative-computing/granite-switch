@@ -432,14 +432,15 @@ control-LUT sizing are all independent of how many adapters are present.
 ## Tests
 
 Everything on the audio path carries the `audio` marker, so the whole tier selects
-in one command regardless of where the tests live:
+in one command regardless of where the tests live. A `-m` replaces the
+`not deep and not release` in `addopts`, so each command adds those exclusions back:
 
 ```bash
 # All audio tests (13 of them need a GPU and a real checkpoint)
-pytest -m audio -v -s --tb=short
+pytest -m "audio and not deep and not release" -v -s --tb=short
 
 # CPU tier only — runs in a few seconds
-pytest -m "audio and not gpu" -v -s --tb=short
+pytest -m "audio and not gpu and not deep and not release" -v -s --tb=short
 ```
 
 - `tests/unit/test_asr.py` — CPU unit tests for the ASR backend (audio coercion,

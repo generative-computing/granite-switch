@@ -33,7 +33,7 @@ output-level contamination is reported, because whether it is acceptable is a pr
 decision (an adapter's own earlier output arguably IS legitimate context), not a
 correctness question this test can settle.
 
-Markers: slow + requires_model + gpu + release (run with ``pytest -m release``).
+Markers: slow + requires_model + gpu + release (run with ``pytest -m "release and not deep"``).
 """
 
 import json

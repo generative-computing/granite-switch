@@ -310,7 +310,7 @@ class TestResolveRepoPathSelectiveDownload:
 # Uses the real HF Hub API via ``list_repo_tree`` to verify the helpers
 # against an actual repo layout. ``snapshot_download`` is still mocked so
 # nothing heavy is pulled to disk. Marked ``slow`` because they require
-# network; skip with ``-m "not slow"``.
+# network; skip with ``-m "not slow and not deep and not release"``.
 
 
 @pytest.mark.slow
