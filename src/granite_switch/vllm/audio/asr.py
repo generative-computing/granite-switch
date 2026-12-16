@@ -3,7 +3,8 @@
 
 Wraps a HuggingFace ASR pipeline. Free of any vLLM import so it unit-tests on
 CPU. The model loads lazily and is cached per (model_id, revision, device,
-dtype, pipeline_kwargs), so a process loads each ASR model at most once.
+dtype, pipeline_kwargs, no_speech_markers), so a process loads each ASR model
+at most once.
 
 There is no default model here: the checkpoint config names it (the composer
 writes config.DEFAULT_ASR_MODEL_ID and its pinned revision), and ``model_id``
@@ -19,14 +20,19 @@ from __future__ import annotations
 import functools
 import os
 import posixpath
+import re
 import subprocess
 import threading
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Union
 
 import numpy as np
 
-from granite_switch.config import DEFAULT_ASR_MODEL_ID, DEFAULT_ASR_MODEL_REVISION
+from granite_switch.config import (
+    DEFAULT_ASR_MODEL_ID,
+    DEFAULT_ASR_MODEL_REVISION,
+    normalize_asr_no_speech_markers,
+)
 
 # Call-time chunk window handed to a *generative* (seq2seq) pipeline, which has a
 # fixed input window and stitches its own chunks from timestamps. Never handed to
@@ -283,7 +289,13 @@ AudioInput = Union[
 
 
 class ASRTranscriber:
-    """Lazily-loaded ASR model wrapper exposing :meth:`transcribe`."""
+    """Lazily-loaded ASR model wrapper exposing :meth:`transcribe`.
+
+    ``no_speech_markers`` follows the config's rule
+    (:func:`~granite_switch.config.normalize_asr_no_speech_markers`): ``None``
+    means the default ``("<|nospeech|>",)``, ``[]`` removes nothing, and
+    anything but a list or tuple of non-empty strings raises ``ValueError``.
+    """
 
     def __init__(
         self,
@@ -292,12 +304,18 @@ class ASRTranscriber:
         pipeline_kwargs: Mapping[str, Any] | None = None,
         dtype: str | None = None,
         revision: str | None = None,
+        no_speech_markers: Sequence[str] | None = None,
     ) -> None:
         self.model_id = model_id
         self.revision = revision
         self.device = device
         self.dtype = dtype
         self.pipeline_kwargs: dict[str, Any] = dict(pipeline_kwargs or {})
+        # Exact strings this ASR model emits for silence/non-speech. Removed per
+        # window (see _strip_no_speech_markers); everything else is kept.
+        self.no_speech_markers: tuple[str, ...] = normalize_asr_no_speech_markers(
+            no_speech_markers
+        )
         self._pipeline = None
         # Set by load(): whether the resolved backend decodes with CTC (no
         # generation, so no decode kwargs and no pipeline-level chunking).
@@ -397,7 +415,29 @@ class ASRTranscriber:
             **call_kwargs,
         )
         text = result["text"] if isinstance(result, dict) else str(result)
+        # Per window, so merge_transcripts never sees a marker (nor matches its
+        # seam overlap on one).
+        return _strip_no_speech_markers(text, self.no_speech_markers)
+
+
+def _strip_no_speech_markers(text: str, markers: Sequence[str]) -> str:
+    """Remove every occurrence of each no-speech marker.
+
+    A marker can stand alone (silence), repeat, or sit next to real words, so a
+    whole-transcript equality check is not enough. Only the configured exact
+    strings are removed: other tags (timings, emotions, language) pass through.
+    Each run of markers, with the spaces and tabs around it, becomes one space;
+    all other spacing, newlines included, is kept. The result is stripped.
+
+    One regex pass, longest marker first: where one marker contains another
+    (``"speech"`` in ``"<|nospeech|>"``), the longer one is matched whole
+    instead of being broken by the shorter one.
+    """
+    if not markers:
         return text.strip()
+    alt = "|".join(map(re.escape, sorted(set(markers), key=len, reverse=True)))
+    run = rf"[ \t]*(?:{alt})(?:[ \t]*(?:{alt}))*[ \t]*"
+    return re.sub(run, " ", text).strip()
 
 
 # ── Module-level cache + convenience function ────────────────────────────────
@@ -450,14 +490,25 @@ def get_transcriber(
     pipeline_kwargs: Mapping[str, Any] | None = None,
     dtype: str | None = None,
     revision: str | None = None,
+    no_speech_markers: Sequence[str] | None = None,
 ) -> ASRTranscriber:
     """Return a process-wide cached :class:`ASRTranscriber`.
 
-    Cached per ``(model_id, revision, device, dtype, pipeline_kwargs)``.
+    Cached per ``(model_id, revision, device, dtype, pipeline_kwargs,
+    no_speech_markers)``. ``no_speech_markers`` is normalized first, as in
+    :class:`ASRTranscriber`, so ``None`` and the default share an entry.
     """
     if not model_id:
         raise ValueError("get_transcriber requires a model_id")
-    key = (model_id, revision, device, dtype, _freeze(pipeline_kwargs or {}))
+    no_speech_markers = normalize_asr_no_speech_markers(no_speech_markers)
+    key = (
+        model_id,
+        revision,
+        device,
+        dtype,
+        _freeze(pipeline_kwargs or {}),
+        no_speech_markers,
+    )
     transcriber = _TRANSCRIBERS.get(key)
     if transcriber is None:
         with _CACHE_LOCK:
@@ -469,6 +520,7 @@ def get_transcriber(
                     pipeline_kwargs=pipeline_kwargs,
                     dtype=dtype,
                     revision=revision,
+                    no_speech_markers=no_speech_markers,
                 )
                 _TRANSCRIBERS[key] = transcriber
     return transcriber
@@ -483,18 +535,24 @@ def transcribe(
     device: str = "cuda",
     pipeline_kwargs: Mapping[str, Any] | None = None,
     dtype: str | None = None,
+    no_speech_markers: Sequence[str] | None = None,
     generate_kwargs: Mapping[str, Any] | None = None,
     self_chunks: bool = False,
     chunk_length_s: float = DEFAULT_CHUNK_LENGTH_S,
     chunk_overlap_s: float = 5.0,
 ) -> str:
-    """Convenience wrapper: transcribe with the cached transcriber for the args."""
+    """Convenience wrapper: transcribe with the cached transcriber for the args.
+
+    ``no_speech_markers``: ``None`` means the default ``("<|nospeech|>",)``,
+    ``[]`` removes nothing (see :class:`ASRTranscriber`).
+    """
     return get_transcriber(
         model_id=model_id,
         device=device,
         pipeline_kwargs=pipeline_kwargs,
         dtype=dtype,
         revision=revision,
+        no_speech_markers=no_speech_markers,
     ).transcribe(
         audio,
         sampling_rate,

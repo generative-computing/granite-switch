@@ -5,6 +5,8 @@ Covers the validators in __init__, default values, and the config
 fields that survived the legacy-hiding removal.
 """
 
+import json
+
 import pytest
 
 from granite_switch.config import GraniteSwitchConfig
@@ -112,6 +114,44 @@ class TestAudioConfig:
         assert cfg.asr_dtype is None
         assert cfg.asr_pipeline_kwargs is None
         assert cfg.asr_generate_kwargs is None
+        assert cfg.asr_no_speech_markers == ["<|nospeech|>"]
+
+    def test_no_speech_markers_round_trip(self, tmp_path):
+        cfg = GraniteSwitchConfig(
+            num_adapters=0,
+            asr_enabled=True,
+            asr_no_speech_markers=["<|nospeech|>", "<|nocaptions|>"],
+        )
+        cfg.save_pretrained(tmp_path)
+        loaded = GraniteSwitchConfig.from_pretrained(tmp_path)
+        assert loaded.asr_no_speech_markers == ["<|nospeech|>", "<|nocaptions|>"]
+
+    def test_no_speech_markers_absent_key_gets_default(self, tmp_path):
+        # A 0.1.2 checkpoint has no such key; it must get the #165 fix too.
+        GraniteSwitchConfig(num_adapters=0, asr_enabled=True).save_pretrained(tmp_path)
+        path = tmp_path / "config.json"
+        raw = json.loads(path.read_text())
+        del raw["asr_no_speech_markers"]
+        path.write_text(json.dumps(raw))
+        loaded = GraniteSwitchConfig.from_pretrained(tmp_path)
+        assert loaded.asr_no_speech_markers == ["<|nospeech|>"]
+
+    def test_empty_no_speech_markers_round_trip(self, tmp_path):
+        # [] is the opt-out and must not turn back into the default.
+        GraniteSwitchConfig(num_adapters=0, asr_no_speech_markers=[]).save_pretrained(
+            tmp_path
+        )
+        assert GraniteSwitchConfig.from_pretrained(tmp_path).asr_no_speech_markers == []
+
+    @pytest.mark.parametrize(
+        "bad", ["<|nospeech|>", [""], ["ok", 3], {"<|nospeech|>": 1}, 5]
+    )
+    def test_invalid_no_speech_markers_raise(self, bad):
+        # A bare string would be iterated per character, a dict would keep only
+        # its keys, a non-iterable would raise TypeError; an empty marker would
+        # match between every character.
+        with pytest.raises(ValueError, match="asr_no_speech_markers"):
+            GraniteSwitchConfig(num_adapters=0, asr_no_speech_markers=bad)
 
     def test_asr_dtype_round_trip(self, tmp_path):
         cfg = GraniteSwitchConfig(

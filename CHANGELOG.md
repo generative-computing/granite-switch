@@ -9,6 +9,21 @@ This project uses [semantic versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`asr_no_speech_markers` config field and `--asr-no-speech-marker` compose flag.**
+  The exact strings the ASR model outputs for silence or non-speech are removed from
+  the transcript before it reaches the prompt. The default is `["<|nospeech|>"]`;
+  `[]` (or `--asr-no-speech-marker ""`) removes nothing. See docs/AUDIO.md,
+  *No-speech markers*.
+
+### Fixed
+
+- **An ASR no-speech marker no longer reaches the LLM prompt as user text** (#165). The
+  multilingual release of the default ASR model outputs `<|nospeech|>` for silence or
+  noise, and the LLM got that string as if the user had said it. Fixed by default,
+  including for checkpoints composed with 0.1.2.
+
 ## [0.1.2] — 2026-12-15
 
 ### Breaking

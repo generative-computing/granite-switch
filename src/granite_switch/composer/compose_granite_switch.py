@@ -1081,6 +1081,18 @@ Examples:
         help="Chunker window overlap in seconds (default 5.0). Only used when "
         "the backend does not self-chunk. Requires --enable-audio; ignored without it.",
     )
+    parser.add_argument(
+        "--asr-no-speech-marker",
+        dest="asr_no_speech_markers",
+        action="append",
+        default=None,
+        metavar="MARKER",
+        help="Exact string the ASR model emits for silence or non-speech. Every "
+        "occurrence is removed from the transcript before it reaches the prompt; "
+        "other tags are kept. Repeat the flag for several markers; they replace "
+        "the default '<|nospeech|>'. Pass '' to remove nothing. "
+        "Requires --enable-audio; ignored without it.",
+    )
     return parser
 
 
@@ -1534,6 +1546,11 @@ def build():
             model.config.asr_chunk_length_s = args.asr_chunk_length_s
         if args.asr_chunk_overlap_s is not None:
             model.config.asr_chunk_overlap_s = args.asr_chunk_overlap_s
+        if args.asr_no_speech_markers is not None:
+            # '' is how the CLI says "none": an empty marker would match everywhere.
+            model.config.asr_no_speech_markers = [
+                m for m in args.asr_no_speech_markers if m
+            ]
         print(
             f"  Audio cascade enabled "
             f"(asr_model_id={asr_model_id}, "
@@ -1545,7 +1562,8 @@ def build():
             f"pipeline_kwargs={args.asr_pipeline_kwargs or {}}, "
             f"generate_kwargs={args.asr_generate_kwargs or {}}, "
             f"max_audio_clips={args.asr_max_audio_clips or 'default'}, "
-            f"self_chunks={args.asr_self_chunks})"
+            f"self_chunks={args.asr_self_chunks}, "
+            f"no_speech_markers={model.config.asr_no_speech_markers})"
         )
 
     # Base model size (best effort)

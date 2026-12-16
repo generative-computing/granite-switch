@@ -55,6 +55,8 @@ from vllm.multimodal.processing import (
     PromptUpdate,
 )
 
+from granite_switch.config import normalize_asr_no_speech_markers
+
 from .asr import (
     DEFAULT_ALLOWED_REQUEST_GENERATE_KEYS,
     get_transcriber,
@@ -185,6 +187,11 @@ class GraniteSwitchASRProcessingInfo(BaseProcessingInfo):
     def _asr_generate_kwargs(self) -> Mapping[str, object]:
         cfg = self.get_hf_config()
         return getattr(cfg, "asr_generate_kwargs", None) or {}
+
+    def _asr_no_speech_markers(self) -> list[str]:
+        cfg = self.get_hf_config()
+        markers = getattr(cfg, "asr_no_speech_markers", None)
+        return list(normalize_asr_no_speech_markers(markers))
 
     def _asr_max_audio_clips(self) -> int:
         cfg = self.get_hf_config()
@@ -353,6 +360,7 @@ class GraniteSwitchASRMultiModalProcessor(
             device=self.info._asr_device(),
             pipeline_kwargs=self.info._asr_pipeline_kwargs(),
             dtype=self.info._asr_dtype(),
+            no_speech_markers=self.info._asr_no_speech_markers(),
         )
         # The data parser already resampled to _TARGET_SR.
         text = transcriber.transcribe(
