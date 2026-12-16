@@ -1,16 +1,19 @@
-# Activation Probe Slots
+# Activation Probe Shadow Streams
 
-This guide explains how to compose a Granite Switch model with an **activation probe slot** — a
+This guide explains how to compose a Granite Switch model with an **activation probe shadow stream** — a
 lightweight linear head over a hidden state, fired by the same control token as a LoRA adapter —
 and how to serve it so the model emits a label *word* (`safe`, `unsafe`, …) for a detection
 request.
 
 ## Overview
 
-An **activation probe slot** (probe for short) holds a small linear head instead of a LoRA. It
+An **activation probe shadow stream** (probe for short) holds a small linear head instead of a LoRA. It
 uses the same control-token machinery (one `<|name|>` token, one adapter index) and reads the
-configured layer's activation to produce per-label logits. Probe and generation-adapter slots can
-coexist in one checkpoint; a request selects one slot.
+configured layer's activation to produce per-label logits. Probe and generation-adapter shadow streams can
+coexist in one checkpoint; a request selects one shadow stream. A probe reads the base model's state.
+
+The probe is the first **head shadow stream** type of Granite Switch's shadow stream API. Other head types plug
+in the same way, with no change to Granite Switch; see [The Shadow Stream API](../../docs/SHADOW_STREAM_API.md).
 
 At inference the verdict does not come back as a raw score vector. Each label word is resolved to a
 single token id at compose time, and the model rewrites the request's final logit row so that the
@@ -23,8 +26,8 @@ custom client.
    (weight/bias)         (io.yaml or YAML list)      (granite-switch)     (vLLM OpenAI API)
 ```
 
-Multiple probe slots may coexist, and **each slot may have its own number of labels** (e.g. a
-2-label `safe`/`unsafe` slot next to a 3-label `good`/`bad`/`neutral` slot).
+Multiple probe shadow streams may coexist, and **each shadow stream may have its own number of labels** (e.g. a
+2-label `safe`/`unsafe` shadow stream next to a 3-label `good`/`bad`/`neutral` shadow stream).
 
 ## Prerequisites
 
@@ -36,7 +39,7 @@ See [PREREQUISITES.md](../PREREQUISITES.md) for detailed setup.
 
 ## Step 1: Train (or stage) a probe head
 
-A probe slot is **not** a LoRA, so its directory holds a different artifact. There is no
+A probe shadow stream is **not** a LoRA, so its directory holds a different artifact. There is no
 `adapter_model.safetensors`; instead the directory must contain a **`probe_head.safetensors`**
 with exactly two tensors:
 
@@ -45,7 +48,7 @@ with exactly two tensors:
 | `weight` | `[num_labels, hidden_size]` | the linear head |
 | `bias`   | `[num_labels]`             | per-label bias |
 
-`num_labels` is *this slot's own* label count, and `hidden_size` must match the base model's hidden
+`num_labels` is *this shadow stream's own* label count, and `hidden_size` must match the base model's hidden
 size. That is the whole artifact — a single linear layer that maps a base-model hidden state to one
 logit per label.
 
@@ -55,7 +58,7 @@ token, which the model embeds as the base's role-open marker: `<|start_of_role|>
 4.0/4.1, `<|im_start|>` on 4.2. So train on the chat-rendered prompt with no generation prompt,
 with that marker appended, and read the hidden state there.
 
-By default that is the **final post-norm** hidden state (HF's `last_hidden_state`). A slot can
+By default that is the **final post-norm** hidden state (HF's `last_hidden_state`). A shadow stream can
 instead read an intermediate decoder layer (see `layer` in Step 2); train it on that layer's output.
 With HF's `output_hidden_states=True` that is `hidden_states[layer + 1]`, except for the last
 decoder layer, whose entry HF replaces with the normalized output; read that one with a forward hook
@@ -83,19 +86,19 @@ def make_head(name, labels):
     bias = torch.full((len(labels),), -10.0)
     bias[0] = 10.0  # row 0 (labels[0]) always wins
     save_file({"weight": weight, "bias": bias}, str(head_dir / "probe_head.safetensors"))
-    # Every composed slot (LoRA or probe) also needs an io.yaml — compose copies
+    # Every composed shadow stream (LoRA or probe) also needs an io.yaml — compose copies
     # it verbatim into the checkpoint's io_configs/. A two-line stub is enough here.
     (head_dir / "io.yaml").write_text(f"name: {name}\nmodel: ~\n")
     return str(head_dir)
 ```
 
 > The directory layout `<name>/<name>/<target_model>/<technology>/` mirrors the library layout the
-> composer expects for a local adapter. The trailing `lora`/`alora` segment selects **token
-> placement** (LoRA vs activated-LoRA), independent of the fact that this slot is a probe.
+> composer expects for a local adapter. For a probe the trailing segment is not used: a probe's
+> control token always goes last.
 >
-> The `io.yaml` is required for **every** slot: compose copies each slot's `io.yaml` into the
-> output's `io_configs/<name>/`, so a slot without one fails the copy step. Real adapters ship a
-> full `io.yaml` (instruction, response schema, sampling parameters); a synthetic slot only needs
+> The `io.yaml` is required for **every** shadow stream: compose copies each shadow stream's `io.yaml` into the
+> output's `io_configs/<name>/`, so a shadow stream without one fails the copy step. Real adapters ship a
+> full `io.yaml` (instruction, response schema, sampling parameters); a synthetic shadow stream only needs
 > the two-line stub above.
 
 ### Label words must be single-token
@@ -105,7 +108,7 @@ token id per label. If a label word does not encode to a single token in the bas
 compose fails loud and lists the offenders, e.g.:
 
 ```
-1 probe label word(s) do not encode to a single token, ...
+1 label word(s) do not encode to a single token, ...
   'Ambiguous' → 3 tokens: ['Amb', 'igu', 'ous']
 ```
 
@@ -113,24 +116,23 @@ Pick a single-token synonym for each label. Short lowercase words (`safe`, `unsa
 `good`, `bad`, `neutral`) are single-token in Granite BPE; capitalized or rarer words often are not.
 If no natural single-token word fits, the tokenizer's reserved `<|unused_N|>` tokens are a fallback.
 
-## Step 2: Declare the slot in a manifest
+## Step 2: Declare the shadow stream in a manifest
 
-Probe slots are declared with two extra keys — `kind: probe` and `labels:` — on top of the
-normal adapter fields. The simplest way to pass one or more of them to compose is a **YAML manifest**
-that maps each slot name to its path and metadata:
+Probe shadow streams are declared with two extra keys — `kind: probe` and `labels:` — next to the shadow stream's
+path. The simplest way to pass one or more of them to compose is a **YAML manifest** that maps each
+shadow stream name to its path and metadata:
 
 ```yaml
-# ./adapters.yaml (one probe slot)
+# ./adapters.yaml (one probe shadow stream)
 safety:
   path: ./safety-head/safety/granite-4.1-3b/lora
-  type: lora                 # token placement (lora vs alora); independent of `kind`
-  kind: probe                # marks this slot a probe head (default "lora" when omitted)
+  kind: probe                # the shadow stream type: a probe head (default "lora" when omitted)
   labels: [safe, unsafe]     # label words, resolved to single token ids at compose
 ```
 
-`type` and `kind` are independent axes: `type` is the LoRA *technology* (drives control-token
-placement), while `kind` is whether the slot is a real LoRA or a probe head. A plain LoRA entry
-simply omits `kind`/`labels`.
+`kind` is the shadow stream's type. An adapter entry's `type` (its LoRA technology, `lora` or
+`alora`) decides where its control token goes; a probe's control token always goes last, so a probe
+entry needs no `type`. A plain adapter entry simply omits `kind`/`labels`.
 
 A probe entry may also set an optional `layer`, the zero-based decoder layer whose output the
 head reads (the residual stream after that layer, before the final norm). Omit it to read the final
@@ -139,41 +141,37 @@ post-norm hidden state:
 ```yaml
 safety_mid:
   path: ./safety-mid-head/safety_mid/granite-4.1-3b/lora
-  type: lora
   kind: probe
   labels: [safe, unsafe]
   layer: 20                  # 0..num_decoder_layers - 1; omit for final
 ```
 
-Probe slots can also be composed alongside Shadow Residual (SR) adapters; a probe
-request reads that layer's base stream. Decoder layer numbers exclude the switch's KV-cache slots.
-Pipeline parallelism preserves the same numbering across stages.
+A layer the model doesn't have is refused when the model is built (at compose, too). Decoder layer
+numbers exclude the switch's KV-cache slots. Pipeline parallelism preserves the same numbering
+across stages.
 
 You can mix LoRA and probe entries in one manifest, and give each probe its own `labels`
 list of any length:
 
 ```yaml
-# ./adapters.yaml — one real LoRA + two synthetic probe slots (2 and 3 labels)
+# ./adapters.yaml — one real LoRA + two synthetic probe shadow streams (2 and 3 labels)
 answerability:
   path: /path/to/answerability/granite-4.1-3b/lora   # a real LoRA (see below)
   type: lora
 safety:
   path: ./safety-head/safety/granite-4.1-3b/lora
-  type: lora
   kind: probe
   labels: [safe, unsafe]
 faithfulness:
   path: ./faithfulness-head/faithfulness/granite-4.1-3b/lora
-  type: lora
   kind: probe
   labels: [good, bad, neutral]      # single-token words — see the label rule above
 ```
 
-> **Slot ordering is automatic.** Compose stably reorders slots so all LoRA slots come first and
-> probe slots last, then derives every downstream artifact (control tokens, chat template,
-> adapter indices) from that order. You do not need to order the manifest yourself; probes
-> ending up as the contiguous suffix is what lets the LoRA weight transfer stay positional and the
-> probe head bank pad uniformly.
+> **Shadow stream order.** Compose lists adapter shadow streams first and heads after them, then derives every
+> downstream artifact (control tokens, chat template, adapter indices) from that order. You do not
+> need to order the manifest yourself. Heads take no LoRA rows, and the probe head bank holds one
+> row per probe shadow stream, padded to the widest shadow stream's label count.
 
 The script below download a rag lora and constructed two synthetic probes for testing.
 
@@ -183,29 +181,27 @@ import yaml
 from huggingface_hub import snapshot_download
 # make_head is the helper defined in Step 1.
 
-# 1. A real LoRA slot: download just the answerability adapter for granite-4.1-3b.
+# 1. A real LoRA adapter: download just the answerability adapter for granite-4.1-3b.
 snap = snapshot_download(
     repo_id="ibm-granite/granitelib-rag-r1.0",
     allow_patterns=["answerability/granite-4.1-3b/lora/**"],
 )
 lora_dir = str(Path(snap) / "answerability" / "granite-4.1-3b" / "lora")
 
-# 2. Two synthetic probe slots with different label counts (make_head from Step 1).
+# 2. Two synthetic probe shadow streams with different label counts (make_head from Step 1).
 safety_dir = make_head("safety", ["safe", "unsafe"])
 faith_dir = make_head("faithfulness", ["good", "bad", "neutral"])
 
 # 3. Emit the manifest pairing the real LoRA with the two synthetic probes.
 manifest = {
     "answerability": {"path": lora_dir, "type": "lora"},
-    "safety": {"path": safety_dir, "type": "lora", "kind": "probe",
-               "labels": ["safe", "unsafe"]},
-    "faithfulness": {"path": faith_dir, "type": "lora", "kind": "probe",
+    "safety": {"path": safety_dir, "kind": "probe", "labels": ["safe", "unsafe"]},
+    "faithfulness": {"path": faith_dir, "kind": "probe",
                      "labels": ["good", "bad", "neutral"]},
 }
 Path("./adapters.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
 print("wrote ./adapters.yaml")
 ```
-
 
 ## Step 3: Compose
 
@@ -221,38 +217,40 @@ python -m granite_switch.composer.compose_granite_switch \
 
 Compose will:
 
-1. Load the base model and discover the slots from the manifest.
+1. Load the base model and discover the shadow streams from the manifest.
 2. Resolve each probe's label words to single token ids (failing loud on multi-token words).
-3. Read each probe's `probe_head.safetensors` into the head bank at its slot.
+3. Give each probe the next row of the probe bank, and read its `probe_head.safetensors` into it.
 4. Stack everything into one checkpoint under `--output`.
 
 
 ```
-Probe slots:
-  safety → labels ['safe', 'unsafe'] → token ids [19193, 39257] @ final norm
-  faithfulness → labels ['good', 'bad', 'neutral'] → token ids [19045, 14176, 60668] @ final norm
+Head shadow streams:
+  safety (probe) → select over token ids [19193, 39257] @ final norm
+  faithfulness (probe) → select over token ids [19045, 14176, 60668] @ final norm
 ```
 
-A slot with `layer: 20` prints `@ layer 20` instead.
+A shadow stream with `layer: 20` prints `@ layer 20` instead.
 
-The resulting `config.json` carries the per-slot probe metadata as plain lists/ints, so it
-round-trips through `save_pretrained`/`from_pretrained` with no custom code, and both the HF and
-vLLM backends read it identically. Three fields are the stored contract:
+The resulting `config.json` holds one **shadow stream entry** per shadow stream, under `shadow_streams`, as plain
+lists/ints, so it round-trips through `save_pretrained`/`from_pretrained` with no custom code, and
+both the HF and vLLM backends read it identically. A probe's entry:
+
+```json
+{"type": "probe", "read_layer": null, "head_row": 0,
+ "output": {"mode": "select", "token_ids": [19193, 39257]}}
+```
 
 | Field | Meaning |
 |-------|---------|
-| `adapter_kinds` | per-slot `"lora"` / `"probe"`, one entry per adapter — what marks a slot a probe |
-| `probe_label_token_ids` | per-slot list of label token ids, `null` on LoRA slots |
-| `probe_read_layers` | per-slot zero-based decoder layer a probe reads; `null` for the final post-norm state and on LoRA slots |
+| `type` | `"probe"`; an adapter shadow stream's entry is just `{"type": "lora"}` |
+| `read_layer` | the zero-based decoder layer the probe reads; `null` for the final post-norm state |
+| `head_row` | the shadow stream's row in the probe bank |
+| `output.token_ids` | the label token ids; `output.mode` is `select` for a probe |
 
-The rest are **derived** from those in `GraniteSwitchConfig.__init__`, so they appear on the config
-object but are not independent inputs:
-
-| Derived field | From |
-|---------------|------|
-| `probe_num_labels_per_slot` | `len()` of each slot's label token ids (`0` on LoRA slots) |
-| `max_probe_labels` | `max()` of the above — the padded width the head bank is built with |
-| `probe_control_token_ids` | the control-token ids of the probe slots; both backends match these in `input_ids` to locate a verdict's read point |
+`config.json` also keeps the older probe fields (`adapter_kinds`, `probe_label_token_ids`,
+`probe_read_layers`), derived from the entries, for tools that read those fields. A
+checkpoint composed before shadow stream entries has only those fields and still loads: its entries are
+rebuilt from them. See [The Shadow Stream API](../../docs/SHADOW_STREAM_API.md) for every field.
 
 Note that the label *words* are not stored — only their token ids. Compose resolves and prints the
 words, but `config.json` keeps ids, so recovering the words means decoding them with the
@@ -269,9 +267,9 @@ python -m vllm.entrypoints.openai.api_server \
 ```
 
 Fire a probe by placing its control token at the very end of the prompt, after the last turn's
-close — one token per slot, `<|safety|>` for the `safety` slot, `<|faithfulness|>` for the other. The
+close — one token per shadow stream, `<|safety|>` for the `safety` shadow stream, `<|faithfulness|>` for the other. The
 verdict is read at the control token, so leave out the generation prompt. The completion is the
-emitted label word:
+emitted label word.
 
 ```bash
 curl http://localhost:8000/v1/completions \
@@ -290,12 +288,12 @@ curl http://localhost:8000/v1/completions \
 Only the probe request's final logit row is rewritten; every other (non-probe) request runs
 untouched with its full vocabulary. If you request logprobs, you will see the label token ids
 carrying the verdict scores and the rest of the vocabulary pinned at the blanking floor — exactly the
-two labels for a 2-label slot, three for a 3-label slot.
+two labels for a 2-label shadow stream, three for a 3-label shadow stream.
 
 ### Firing via the chat template (optional)
 
 Instead of placing `<|safety|>` by hand, you can let the composed model's chat template place it for
-you by passing `adapter_name` — a probe slot is activated exactly like any other adapter. The
+you by passing `adapter_name` — a probe shadow stream is activated exactly like any other adapter. The
 template appends the control token after the last turn:
 
 ```bash
@@ -330,18 +328,20 @@ channel.
 
 ## How it works (brief)
 
-- **Routing.** A probe control token selects its slot like any adapter; its position is routed
-  out of the LoRA stream and the head reads the activation there.
-- **Padded head bank.** All heads share one tensor padded to `max_probe_labels` (like the LoRA
-  bank pads to `max_lora_rank`), keeping the vLLM head one compile-safe operation.
-- **Scoring.** Intermediate-layer slots are scored as that layer runs, final-layer slots after the
-  final norm. Scores and slot id travel with the hidden states to the logits step, so this also
+- **Routing.** A probe control token selects its shadow stream like any adapter; its position is routed
+  away from the LoRA path and the head reads the base model's activation there.
+- **Padded head bank.** All probes share one tensor, one row per probe shadow stream, padded to the widest
+  shadow stream's label count, keeping the vLLM head one compile-safe matmul.
+- **Scoring.** Intermediate-layer shadow streams are scored as that layer runs, final-layer shadow streams after the
+  final norm. Scores and shadow stream id travel with the hidden states to the logits step, so this also
   works under CUDA-graph capture. Under pipeline parallelism the first stage finds the markers and
   each stage passes scores and marker indices on.
 - **Verdict exit.** The marker's logit row is blanked and the head's scores are written onto that
-  slot's label token ids, so the sampler emits the label word.
+  shadow stream's label token ids, so the sampler emits the label word.
 
 ## Related
 
+- [The Shadow Stream API](../../docs/SHADOW_STREAM_API.md) — shadow stream entries, and how to write a new head
+  type.
 - [Bring Your Own Adapter](build_your_own_adapter.md) — train and compose a LoRA adapter.
 - [Composer README](../../src/granite_switch/composer/README.md) — full compose CLI reference.

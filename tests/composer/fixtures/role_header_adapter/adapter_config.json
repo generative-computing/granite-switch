@@ -1,0 +1,5 @@
+{
+  "peft_type": "ALORA",
+  "r": 8,
+  "alora_invocation_tokens": [100264, 882, 100265]
+}

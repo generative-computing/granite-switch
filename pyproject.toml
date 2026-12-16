@@ -49,6 +49,10 @@ tutorials = [
 
 [project.entry-points."vllm.general_plugins"]
 register_granite_switch = "granite_switch.vllm:register"
+# Native structured-decisions (/v1/systemone) support for the decision adapter. The callback
+# inserts GraniteSwitchDecisionStrategy into vLLM's READ_STRATEGIES; it is a no-op on vLLM
+# lines without the structured_decisions API (< 0.32). See structured_decisions.py.
+register_structured_decisions = "granite_switch.vllm.structured_decisions:register_structured_decisions"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -150,6 +154,9 @@ omit = [
     "*/granite_switch/vllm/*",
     "*/granite_switch/composer/*",
     "*/granite_switch/tutorials/*",
+    # The probe head type's vLLM module: its forward needs CUDA (torch.mm with
+    # out_dtype has no CPU kernel), so like vllm/* it is covered on GPU.
+    "*/granite_switch/shadow_streams/types/probe/vllm_head.py",
 ]
 
 [tool.setuptools.packages.find]

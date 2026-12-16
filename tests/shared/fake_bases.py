@@ -130,8 +130,12 @@ def _added_tokens(tokenizer_config: dict) -> dict[int, dict]:
 #: Ordinary words that are single tokens on the real Granite 4 tokenizers (the same
 #: id on 4.0, 4.1 and 4.2), and that the tests rely on being single tokens, e.g.
 #: as probe labels, which the composer requires to encode to exactly one token.
-#: The fake tokenizer keeps each at its real id.
+#: The fake tokenizer keeps each at its real id. "assistant" is part of the
+#: assistant role header that the granitelib-rag aLoRAs are invoked on: the
+#: composer decodes an invocation to place it, and rejects one that decodes to
+#: markup it cannot place, so the header must decode as it does for real.
 SINGLE_TOKEN_WORDS = {
+    "assistant": 78191,
     "safe": 19193,
     "unsafe": 39257,
     "yes": 9891,
