@@ -15,7 +15,7 @@ punctuation once already). They check that each path runs without raising.
 Release tier: the only test that downloads and runs the real default ASR
 (~1GB); every other audio test uses tests/shared/tiny_asr.py. It guards what a
 fake cannot: that the pinned model still loads and runs with our dependency
-versions. Run with `pytest -m release` (`/gpu-test-release`).
+versions. Run with `pytest -m "release and not deep"` (`/gpu-test-release`).
 """
 
 import importlib.util

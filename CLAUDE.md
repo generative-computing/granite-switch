@@ -406,7 +406,7 @@ compose pipeline itself is what's being tested.  If the composer can't handle a 
 
 ### 5a. Tests Get Models From `model_sources`: Fake on PRs, Real in Release
 
-PR runs download no real model. A test that needs a base or an adapter library takes
+PR runs download no real model (bar a few older tests, below). A test that needs a base or an adapter library takes
 it from `tests/shared/model_sources.py` (`base_model`, `adapter_library`,
 `lora_adapter_dir`) and parametrizes over `model_sources.sources()`, never naming a
 Hub id: the `[fake]` case runs on every PR, the `[real]` case carries the `release`
@@ -419,10 +419,11 @@ tokenizer is byte-level). A `-m` on the command line **replaces** `addopts`'s
 `-m "not deep and not release"`, so any hand-written `-m` must add
 `and not deep and not release` back, or the run silently includes the whole release
 tier. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md#tests-that-need-a-model), the
-design in [docs/CICD.md](docs/CICD.md#release-test-tier). The one
-older test, `tests/integration/test_conversation_concurrency.py` (gated on
-`GRANITE_SWITCH_E2E_MODELS` + a pre-composed `GRANITE_SWITCH_CONV_DIR`), predates
-this; don't copy it.
+design in [docs/CICD.md](docs/CICD.md#release-test-tier). Older tests
+that predate this, listed in CONTRIBUTING.md, are not templates: don't copy
+`test_conversation_concurrency.py` (gated on `GRANITE_SWITCH_E2E_MODELS`) or the
+real-tokenizer fetches in `test_head_manifest_compose.py` and
+`test_chat_template.py::TestShadowResidualHistoryAdaptersTokenIds`.
 
 ### 6. HF Attention Backends and Causal Masking
 

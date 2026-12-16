@@ -10,6 +10,8 @@ exclusions themselves; they are not checked here (see the comments beside them
 in `.github/workflows/gpu-tests.yaml`).
 """
 
+import ast
+import itertools
 import shlex
 import tomllib
 from pathlib import Path
@@ -22,15 +24,41 @@ def _pytest_ini() -> dict:
         return tomllib.load(f)["tool"]["pytest"]["ini_options"]
 
 
+def _selects(expr: str, markers: set[str]) -> bool:
+    """Evaluate a pytest `-m` expression against a test carrying *markers*.
+
+    Evaluated rather than substring-matched: `not deep or not release` contains
+    both phrases but still selects a test marked only `release`.
+    """
+
+    def ev(node: ast.AST) -> bool:
+        if isinstance(node, ast.BoolOp):
+            values = [ev(v) for v in node.values]
+            return all(values) if isinstance(node.op, ast.And) else any(values)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return not ev(node.operand)
+        if isinstance(node, ast.Name):
+            return node.id in markers
+        raise AssertionError(f"unsupported -m syntax in {expr!r}: {ast.dump(node)}")
+
+    return ev(ast.parse(expr, mode="eval").body)
+
+
 def test_addopts_excludes_deep_and_release():
     addopts = _pytest_ini()["addopts"]
     args = shlex.split(addopts) if isinstance(addopts, str) else list(addopts)
     assert "-m" in args, f"addopts has no -m filter: {addopts!r}"
     expr = args[args.index("-m") + 1]
-    assert "not deep" in expr and "not release" in expr, (
-        f"addopts -m {expr!r} must exclude both deep and release; without them a "
-        "plain `pytest` run includes the deep suite and the whole release tier"
-    )
+    tiers = ("deep", "release")
+    for picked in itertools.chain.from_iterable(
+        itertools.combinations(tiers, n) for n in range(len(tiers) + 1)
+    ):
+        markers = {"gpu", *picked}  # an unrelated marker must not change the result
+        assert _selects(expr, markers) == (not picked), (
+            f"addopts -m {expr!r} must select a test only when it is neither deep "
+            f"nor release; it gets a test marked {sorted(markers)} wrong. Without "
+            "this a plain `pytest` run includes the deep suite and the release tier"
+        )
 
 
 def test_release_marker_is_registered():

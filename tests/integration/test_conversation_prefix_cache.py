@@ -19,7 +19,7 @@ the checkpoint must really be ``switch_type=multi`` with >=2 aLoRA adapters; the
 trace hook must have fired; prefix caching must really be on (queries > 0); and
 turn 2 under PRESERVE must really carry two control tokens.
 
-Markers: slow + requires_model + gpu + release (run with ``pytest -m release``).
+Markers: slow + requires_model + gpu + release (run with ``pytest -m "release and not deep"``).
 
 STATUS: green on 1x A100 (vLLM 0.19.x, granite-4.1-3b + granitelib-rag aLoRA).
 Measured there: PRESERVE recomputed 24 of 104 turn-2 positions against

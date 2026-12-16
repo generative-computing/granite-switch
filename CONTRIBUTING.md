@@ -68,7 +68,8 @@ Or via pip: `pip install uv`
 
 ## Tests that need a model
 
-PR runs download no real model. A test that needs a Granite base or an adapter
+Apart from the few older tests listed at the end of this section, PR runs
+download no real model. A test that needs a Granite base or an adapter
 library runs on a **fake** on every PR, and on the **real** model only in the
 release tier (`/gpu-test-release`). The fakes keep the real config, chat template,
 special-token ids and repo layout, with tiny random weights. The full design is in
@@ -130,14 +131,18 @@ pytest -m "release and not deep" tests/                  # the release tier only
 ```
 
 Without them, a run silently includes every release test and downloads real
-models. Every `-m` in the CI workflows carries these exclusions for the same
-reason.
+models. Every other `-m` in the CI workflows carries these exclusions for the
+same reason; the release leg selects `release` and keeps only `not deep`.
 
-**One older test predates this scheme:**
-`tests/integration/test_conversation_concurrency.py` is gated on
-`GRANITE_SWITCH_E2E_MODELS=1` and serves a checkpoint you have already composed,
-read from `GRANITE_SWITCH_CONV_DIR`; it skips unless both are set. Don't copy it
-as a template.
+**A few older tests predate this scheme.** Don't copy them as a template:
+
+- `tests/integration/test_conversation_concurrency.py` is gated on
+  `GRANITE_SWITCH_E2E_MODELS=1` and serves a checkpoint you have already composed,
+  read from `GRANITE_SWITCH_CONV_DIR`; it skips unless both are set.
+- `tests/composer/test_head_manifest_compose.py` (marked `requires_model`) and
+  `TestShadowResidualHistoryAdaptersTokenIds` in `tests/composer/test_chat_template.py`
+  fetch the real Granite tokenizers from the Hub, with no `release` marker; the
+  latter skips when the fetch fails.
 
 ## Sign off your commits (DCO)
 

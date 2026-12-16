@@ -40,7 +40,7 @@ appears. That flag landed in ``0da1014``, so this is a gap in what is composed h
 rather than an unreachable path; the layout itself is covered against the engine by
 ``tests/vllm/test_multi_switch_serving.py::TestBaseResetLayout``.
 
-Markers: slow + requires_model + gpu + release (run with ``pytest -m release``).
+Markers: slow + requires_model + gpu + release (run with ``pytest -m "release and not deep"``).
 """
 
 import json
