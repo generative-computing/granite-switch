@@ -28,7 +28,11 @@ from typing import Any, Union
 
 import numpy as np
 
-from granite_switch.config import DEFAULT_ASR_MODEL_ID, DEFAULT_ASR_MODEL_REVISION
+from granite_switch.config import (
+    DEFAULT_ASR_MODEL_ID,
+    DEFAULT_ASR_MODEL_REVISION,
+    normalize_asr_no_speech_markers,
+)
 
 # Call-time chunk window handed to a *generative* (seq2seq) pipeline, which has a
 # fixed input window and stitches its own chunks from timestamps. Never handed to
@@ -285,7 +289,13 @@ AudioInput = Union[
 
 
 class ASRTranscriber:
-    """Lazily-loaded ASR model wrapper exposing :meth:`transcribe`."""
+    """Lazily-loaded ASR model wrapper exposing :meth:`transcribe`.
+
+    ``no_speech_markers`` follows the config's rule
+    (:func:`~granite_switch.config.normalize_asr_no_speech_markers`): ``None``
+    means the default ``("<|nospeech|>",)``, ``[]`` removes nothing, and
+    anything but a list or tuple of non-empty strings raises ``ValueError``.
+    """
 
     def __init__(
         self,
@@ -303,7 +313,9 @@ class ASRTranscriber:
         self.pipeline_kwargs: dict[str, Any] = dict(pipeline_kwargs or {})
         # Exact strings this ASR model emits for silence/non-speech. Removed per
         # window (see _strip_no_speech_markers); everything else is kept.
-        self.no_speech_markers: tuple[str, ...] = tuple(no_speech_markers or ())
+        self.no_speech_markers: tuple[str, ...] = normalize_asr_no_speech_markers(
+            no_speech_markers
+        )
         self._pipeline = None
         # Set by load(): whether the resolved backend decodes with CTC (no
         # generation, so no decode kwargs and no pipeline-level chunking).
@@ -483,17 +495,19 @@ def get_transcriber(
     """Return a process-wide cached :class:`ASRTranscriber`.
 
     Cached per ``(model_id, revision, device, dtype, pipeline_kwargs,
-    no_speech_markers)``.
+    no_speech_markers)``. ``no_speech_markers`` is normalized first, as in
+    :class:`ASRTranscriber`, so ``None`` and the default share an entry.
     """
     if not model_id:
         raise ValueError("get_transcriber requires a model_id")
+    no_speech_markers = normalize_asr_no_speech_markers(no_speech_markers)
     key = (
         model_id,
         revision,
         device,
         dtype,
         _freeze(pipeline_kwargs or {}),
-        tuple(no_speech_markers or ()),
+        no_speech_markers,
     )
     transcriber = _TRANSCRIBERS.get(key)
     if transcriber is None:
@@ -527,7 +541,11 @@ def transcribe(
     chunk_length_s: float = DEFAULT_CHUNK_LENGTH_S,
     chunk_overlap_s: float = 5.0,
 ) -> str:
-    """Convenience wrapper: transcribe with the cached transcriber for the args."""
+    """Convenience wrapper: transcribe with the cached transcriber for the args.
+
+    ``no_speech_markers``: ``None`` means the default ``("<|nospeech|>",)``,
+    ``[]`` removes nothing (see :class:`ASRTranscriber`).
+    """
     return get_transcriber(
         model_id=model_id,
         device=device,

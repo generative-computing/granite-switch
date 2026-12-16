@@ -223,8 +223,24 @@ class TestNoSpeechMarkers:
         # Only the configured markers go: timing/emotion/language tags survive.
         assert self._one("<|en|> hi <|0.50|> <|nospeech|>") == "<|en|> hi <|0.50|>"
 
-    def test_no_markers_leaves_text_untouched(self):
-        assert self._one(" hi <|nospeech|> ", markers=None) == "hi <|nospeech|>"
+    def test_empty_markers_leave_text_untouched(self):
+        assert self._one(" hi <|nospeech|> ", markers=[]) == "hi <|nospeech|>"
+
+    def test_none_means_default_marker(self):
+        # The #165 repro through the exported API, with no markers passed.
+        t = asr.ASRTranscriber(model_id="x", device="cpu")
+        assert t.no_speech_markers == ("<|nospeech|>",)
+        t._pipeline = lambda inp, **k: {"text": "<|nospeech|>"}
+        assert t.transcribe(np.zeros(1600, dtype=np.float32), sampling_rate=16000) == ""
+
+    @pytest.mark.parametrize("bad", ["<|nospeech|>", [""], ["ok", 3], {"a": 1}, 5])
+    def test_invalid_markers_raise(self, bad):
+        # Same rule as the config: a bare string would split into characters,
+        # an empty marker would match between every two characters.
+        with pytest.raises(ValueError, match="asr_no_speech_markers"):
+            asr.ASRTranscriber(model_id="x", device="cpu", no_speech_markers=bad)
+        with pytest.raises(ValueError, match="asr_no_speech_markers"):
+            asr.get_transcriber("x", "cpu", no_speech_markers=bad)
 
     def test_self_chunks_path(self):
         t = self._transcriber(["hi <|nospeech|>"])
@@ -508,11 +524,13 @@ class TestTranscriberCache:
 
     def test_no_speech_markers_are_part_of_cache_key(self):
         a = asr.get_transcriber("ns", "cpu", no_speech_markers=["<|nospeech|>"])
-        b = asr.get_transcriber("ns", "cpu")
+        b = asr.get_transcriber("ns", "cpu", no_speech_markers=[])
         c = asr.get_transcriber("ns", "cpu", no_speech_markers=("<|nospeech|>",))
+        d = asr.get_transcriber("ns", "cpu")  # None -> the default marker
         assert a is not b
-        assert a is c
+        assert a is c is d
         assert a.no_speech_markers == ("<|nospeech|>",)
+        assert b.no_speech_markers == ()
 
     def test_pipeline_kwargs_key_is_order_independent(self):
         a = asr.get_transcriber("pk2", "cpu", pipeline_kwargs={"x": 1, "y": 2})

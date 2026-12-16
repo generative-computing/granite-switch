@@ -24,6 +24,27 @@ DEFAULT_ASR_MODEL_REVISION = "947f59af40db9791170a0628cf0f3f4812d720f1"
 # outputs removes nothing, so the default is safe for other models too.
 DEFAULT_ASR_NO_SPEECH_MARKERS = ("<|nospeech|>",)
 
+
+def normalize_asr_no_speech_markers(markers: object) -> tuple[str, ...]:
+    """The one rule for no-speech markers, shared by the config and the ASR layer.
+
+    ``None`` means :data:`DEFAULT_ASR_NO_SPEECH_MARKERS`; ``[]`` removes nothing.
+    Anything else must be a list or tuple of non-empty strings: a bare string
+    would be split into characters, a dict would keep only its keys, and an
+    empty marker matches between every two characters.
+    """
+    if markers is None:
+        return DEFAULT_ASR_NO_SPEECH_MARKERS
+    if not isinstance(markers, (list, tuple)) or not all(
+        isinstance(m, str) and m for m in markers
+    ):
+        raise ValueError(
+            "asr_no_speech_markers must be a list of non-empty strings, "
+            f"got {markers!r}"
+        )
+    return tuple(markers)
+
+
 # Subdirectory of the checkpoint that holds bundled ASR weights (compose
 # --bundle-asr), for airgapped serving with no Hub access.
 ASR_BUNDLE_DIR = "asr"
@@ -396,18 +417,9 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         self.asr_chunk_length_s = asr_chunk_length_s
         self.asr_chunk_overlap_s = asr_chunk_overlap_s
         self.asr_self_chunks = asr_self_chunks
-        if asr_no_speech_markers is None:
-            asr_no_speech_markers = list(DEFAULT_ASR_NO_SPEECH_MARKERS)
-        else:
-            if not isinstance(asr_no_speech_markers, (list, tuple)) or not all(
-                isinstance(m, str) and m for m in asr_no_speech_markers
-            ):
-                raise ValueError(
-                    "asr_no_speech_markers must be a list of non-empty strings, "
-                    f"got {asr_no_speech_markers!r}"
-                )
-            asr_no_speech_markers = list(asr_no_speech_markers)
-        self.asr_no_speech_markers = asr_no_speech_markers
+        self.asr_no_speech_markers = list(
+            normalize_asr_no_speech_markers(asr_no_speech_markers)
+        )
 
         # Shadow Residual (SR).
         # Pre-fusion SR checkpoints carried unfused_qkv; their weight layout is
