@@ -20,6 +20,7 @@ from __future__ import annotations
 import functools
 import os
 import posixpath
+import re
 import subprocess
 import threading
 from collections.abc import Mapping, Sequence
@@ -408,18 +409,23 @@ class ASRTranscriber:
 
 
 def _strip_no_speech_markers(text: str, markers: Sequence[str]) -> str:
-    """Remove every occurrence of each no-speech marker, then normalize spacing.
+    """Remove every occurrence of each no-speech marker.
 
     A marker can stand alone (silence), repeat, or sit next to real words, so a
     whole-transcript equality check is not enough. Only the configured exact
     strings are removed: other tags (timings, emotions, language) pass through.
-    Without markers the text is only stripped, so spacing is left untouched.
+    Each run of markers, with the spaces and tabs around it, becomes one space;
+    all other spacing, newlines included, is kept. The result is stripped.
+
+    One regex pass, longest marker first: where one marker contains another
+    (``"speech"`` in ``"<|nospeech|>"``), the longer one is matched whole
+    instead of being broken by the shorter one.
     """
     if not markers:
         return text.strip()
-    for marker in markers:
-        text = text.replace(marker, " ")
-    return " ".join(text.split())
+    alt = "|".join(map(re.escape, sorted(set(markers), key=len, reverse=True)))
+    run = rf"[ \t]*(?:{alt})(?:[ \t]*(?:{alt}))*[ \t]*"
+    return re.sub(run, " ", text).strip()
 
 
 # ── Module-level cache + convenience function ────────────────────────────────

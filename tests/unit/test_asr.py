@@ -203,6 +203,22 @@ class TestNoSpeechMarkers:
         )
         assert out == "hi"
 
+    def test_marker_containing_another_is_removed_whole(self):
+        # Removing "speech" first would leave "<|no |>"; longest goes first.
+        for markers in (("speech", "<|nospeech|>"), ("<|nospeech|>", "speech")):
+            assert self._one("a <|nospeech|> b speech c", markers=markers) == "a b c"
+
+    def test_self_chunks_keeps_other_spacing(self):
+        # The windowed path flattens spacing in merge_transcripts anyway; on the
+        # self_chunks path only the spacing around a removed marker changes.
+        def run(text):
+            t = self._transcriber([text])
+            audio = np.zeros(1600, dtype=np.float32)
+            return t.transcribe(audio, sampling_rate=16000, self_chunks=True)
+
+        assert run("one\ntwo <|nospeech|>\tthree\n\nfour") == "one\ntwo three\n\nfour"
+        assert run("one\n\ttwo") == "one\n\ttwo"
+
     def test_other_tags_are_kept(self):
         # Only the configured markers go: timing/emotion/language tags survive.
         assert self._one("<|en|> hi <|0.50|> <|nospeech|>") == "<|en|> hi <|0.50|>"

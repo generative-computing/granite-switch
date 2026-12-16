@@ -814,13 +814,6 @@ def _validate_save_pretrained_writes(before, after, output_path):
 # ---------------------------------------------------------------------------
 
 
-def _non_empty_marker(value: str) -> str:
-    """argparse type for --asr-no-speech-marker: an empty marker would match everywhere."""
-    if not value:
-        raise argparse.ArgumentTypeError("--asr-no-speech-marker must not be empty")
-    return value
-
-
 def _compose_argparser():
     parser = argparse.ArgumentParser(
         description="Compose Granite Switch model with embedded LoRA adapters",
@@ -1094,11 +1087,10 @@ Examples:
         action="append",
         default=None,
         metavar="MARKER",
-        type=_non_empty_marker,
-        help="Exact string the ASR model emits for silence or non-speech, e.g. "
-        "'<|nospeech|>'. Every occurrence is removed from the transcript before "
-        "it reaches the prompt; other tags are kept. Repeat the flag for several "
-        "markers. Model-specific: no default, so nothing is removed unless set. "
+        help="Exact string the ASR model emits for silence or non-speech. Every "
+        "occurrence is removed from the transcript before it reaches the prompt; "
+        "other tags are kept. Repeat the flag for several markers; they replace "
+        "the default '<|nospeech|>'. Pass '' to remove nothing. "
         "Requires --enable-audio; ignored without it.",
     )
     return parser
@@ -1555,7 +1547,10 @@ def build():
         if args.asr_chunk_overlap_s is not None:
             model.config.asr_chunk_overlap_s = args.asr_chunk_overlap_s
         if args.asr_no_speech_markers is not None:
-            model.config.asr_no_speech_markers = args.asr_no_speech_markers
+            # '' is how the CLI says "none": an empty marker would match everywhere.
+            model.config.asr_no_speech_markers = [
+                m for m in args.asr_no_speech_markers if m
+            ]
         print(
             f"  Audio cascade enabled "
             f"(asr_model_id={asr_model_id}, "
@@ -1568,7 +1563,7 @@ def build():
             f"generate_kwargs={args.asr_generate_kwargs or {}}, "
             f"max_audio_clips={args.asr_max_audio_clips or 'default'}, "
             f"self_chunks={args.asr_self_chunks}, "
-            f"no_speech_markers={args.asr_no_speech_markers or []})"
+            f"no_speech_markers={model.config.asr_no_speech_markers})"
         )
 
     # Base model size (best effort)

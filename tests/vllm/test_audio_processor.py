@@ -180,8 +180,13 @@ class TestProcessingInfoAsrAccessors:
         assert info._asr_pipeline_kwargs() == {"chunk_length_s": 15}
         assert info._asr_generate_kwargs() == {"language": "de"}
 
-    def test_no_speech_markers_default_empty(self):
-        assert _make_info(asr_enabled=True)._asr_no_speech_markers() == []
+    def test_no_speech_markers_default(self):
+        # A config without the field (stub here) still strips the #165 marker.
+        assert _make_info(asr_enabled=True)._asr_no_speech_markers() == ["<|nospeech|>"]
+
+    def test_no_speech_markers_empty_list_removes_nothing(self):
+        info = _make_info(asr_enabled=True, asr_no_speech_markers=[])
+        assert info._asr_no_speech_markers() == []
 
     def test_no_speech_markers_from_config(self):
         info = _make_info(asr_enabled=True, asr_no_speech_markers=["<|nospeech|>"])

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The ``--asr-no-speech-marker`` compose option: repeatable, no default."""
+"""The ``--asr-no-speech-marker`` compose option: repeatable, '' means none."""
 
 import pytest
 
@@ -14,7 +14,7 @@ def _parse(*extra):
 
 class TestNoSpeechMarkerFlag:
     def test_defaults_to_none(self):
-        # Model-specific, so compose sets nothing unless asked.
+        # Unset leaves the config default (["<|nospeech|>"]) in place.
         assert _parse().asr_no_speech_markers is None
 
     def test_single_marker(self):
@@ -34,6 +34,6 @@ class TestNoSpeechMarkerFlag:
         args = _parse("--asr-no-speech-marker=-silence-")
         assert args.asr_no_speech_markers == ["-silence-"]
 
-    def test_empty_marker_rejected(self):
-        with pytest.raises(SystemExit):
-            _parse("--asr-no-speech-marker", "")
+    def test_empty_marker_parses(self):
+        # build() turns [""] into [] (remove nothing).
+        assert _parse("--asr-no-speech-marker", "").asr_no_speech_markers == [""]

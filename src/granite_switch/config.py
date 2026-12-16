@@ -18,6 +18,12 @@ DEFAULT_ASR_MODEL_ID = "ibm-granite/granite-speech-5.0-470m-turboctc"
 # every transcript of an unpinned checkpoint.
 DEFAULT_ASR_MODEL_REVISION = "947f59af40db9791170a0628cf0f3f4812d720f1"
 
+# What the ASR outputs for silence or non-speech, removed from transcripts
+# unless a checkpoint sets asr_no_speech_markers. The default model's
+# multilingual release outputs "<|nospeech|>" (#165); a marker a model never
+# outputs removes nothing, so the default is safe for other models too.
+DEFAULT_ASR_NO_SPEECH_MARKERS = ("<|nospeech|>",)
+
 # Subdirectory of the checkpoint that holds bundled ASR weights (compose
 # --bundle-asr), for airgapped serving with no Hub access.
 ASR_BUNDLE_DIR = "asr"
@@ -146,8 +152,9 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
             asr_no_speech_markers (Optional[list[str]]): Exact strings the ASR
                 model emits for silence or non-speech (e.g. ``"<|nospeech|>"``).
                 Every occurrence is removed from each transcribed window before
-                it reaches the prompt; any other tag is kept. Model-specific, so
-                set it to match ``asr_model_id``. Default: None (nothing removed).
+                it reaches the prompt; any other tag is kept. ``[]`` removes
+                nothing. Default: None, which means
+                ``DEFAULT_ASR_NO_SPEECH_MARKERS`` (``["<|nospeech|>"]``).
 
         Shadow Residual (SR) parameters:
             dual_stream (bool): Whole-checkpoint decoder mode. ``False`` (default) =
@@ -389,8 +396,10 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         self.asr_chunk_length_s = asr_chunk_length_s
         self.asr_chunk_overlap_s = asr_chunk_overlap_s
         self.asr_self_chunks = asr_self_chunks
-        if asr_no_speech_markers is not None:
-            if isinstance(asr_no_speech_markers, str) or not all(
+        if asr_no_speech_markers is None:
+            asr_no_speech_markers = list(DEFAULT_ASR_NO_SPEECH_MARKERS)
+        else:
+            if not isinstance(asr_no_speech_markers, (list, tuple)) or not all(
                 isinstance(m, str) and m for m in asr_no_speech_markers
             ):
                 raise ValueError(

@@ -55,6 +55,8 @@ from vllm.multimodal.processing import (
     PromptUpdate,
 )
 
+from granite_switch.config import DEFAULT_ASR_NO_SPEECH_MARKERS
+
 from .asr import (
     DEFAULT_ALLOWED_REQUEST_GENERATE_KEYS,
     get_transcriber,
@@ -188,7 +190,10 @@ class GraniteSwitchASRProcessingInfo(BaseProcessingInfo):
 
     def _asr_no_speech_markers(self) -> list[str]:
         cfg = self.get_hf_config()
-        return list(getattr(cfg, "asr_no_speech_markers", None) or [])
+        markers = getattr(cfg, "asr_no_speech_markers", None)
+        if markers is None:
+            return list(DEFAULT_ASR_NO_SPEECH_MARKERS)
+        return list(markers)
 
     def _asr_max_audio_clips(self) -> int:
         cfg = self.get_hf_config()
