@@ -17,7 +17,7 @@ Model: a real MultiSwitch checkpoint composed on demand from granitelib-rag, whi
 carries both an aLoRA intrinsic (``answerability``) and a LoRA one
 (``hallucination_detection``), warm-reused under ``GRANITE_SWITCH_E2E_DIR``. The
 published previews are legacy SingleSwitch checkpoints and no longer load, so the
-suite composes its own — same pattern as ``test_multi_switch_mixed_tech.py``.
+suite composes its own — same pattern as ``test_multi_switch_real_checkpoint.py``.
 """
 
 import os
@@ -32,13 +32,7 @@ pytestmark = [
     pytest.mark.slow,
     pytest.mark.requires_model,
     pytest.mark.gpu,
-    # Compatibility with the quantization libraries on a real checkpoint; the
-    # release suite sets GRANITE_SWITCH_E2E_MODELS=1 so the gate below opens.
     pytest.mark.release,
-    pytest.mark.skipif(
-        os.environ.get("GRANITE_SWITCH_E2E_MODELS") != "1",
-        reason="composes a real ~3B mixed checkpoint; set GRANITE_SWITCH_E2E_MODELS=1",
-    ),
 ]
 
 BASE_MODEL = "ibm-granite/granite-4.1-3b"

@@ -4,7 +4,7 @@
 Compose a Granite Switch model with embedded LoRA adapters.
 
 Adapters can be provided as HuggingFace repo IDs, local paths, or built-in
-(empty LoRA) slots.
+(empty LoRA) adapters.
 
 Examples:
   # Build with all adapters from all libraries
@@ -13,7 +13,7 @@ Examples:
                  ibm-granite/granitelib-core-r1.0 \\
                  ibm-granite/granitelib-guardian-r1.0
 
-  # Built-in adapter slots only
+  # Built-in adapters only
   python compose_granite_switch.py --built-in-adapters base
 
   # With a return-to-base control token (<|base_reset|>), so one request can
@@ -68,9 +68,9 @@ from granite_switch.composer.adapter_discovery import (
 from granite_switch.composer.adapter_loader import is_shadow_residual_adapter
 from granite_switch.composer.arch import resolve_arch
 from granite_switch.composer.compose_utils import GraniteSwitchComposer
+from granite_switch.composer.decision_config import resolve_decision_specs
 from granite_switch.composer.reporting import generate_compose_report, write_build_doc
 from granite_switch.composer.tokenizer_setup import (
-    ANCHOR_MODE_PROBE,
     ANCHOR_MODE_SR,
     add_audio_token,
     add_control_tokens,
@@ -102,7 +102,7 @@ def _load_tokenizer(model_name_or_path):
     return AutoTokenizer.from_pretrained(model_name_or_path)
 
 
-def build_control_token_lists(tokenizer, all_discovered, base_reset):
+def build_control_token_lists(tokenizer, all_discovered, base_reset, head_names=()):
     """Add the control tokens and build their index-aligned substitute ids.
 
     Kept as one function because the two lists must agree in length and order:
@@ -114,6 +114,7 @@ def build_control_token_lists(tokenizer, all_discovered, base_reset):
         tokenizer: HuggingFace tokenizer (mutated: control tokens are added).
         all_discovered: ``(adapter_path, adapter_name, technology, source)`` tuples.
         base_reset: Whether to also emit the ``<|base_reset|>`` control token.
+        head_names: The names of the head shadow streams.
 
     Returns:
         ``(adapter_token_ids, special_tokens, adapter_substitute_token_ids)``
@@ -128,12 +129,13 @@ def build_control_token_lists(tokenizer, all_discovered, base_reset):
         all_discovered,
         _probe_lora_substitute_token_id(tokenizer),
         base_reset=base_reset,
-        probe_slot_substitute_id=_probe_slot_substitute_token_id(tokenizer),
+        head_substitute_id=_head_substitute_token_id(tokenizer),
+        head_names=head_names,
     )
     return adapter_token_ids, special_tokens, adapter_substitute_token_ids
 
 
-def _probe_slot_substitute_token_id(tokenizer) -> int:
+def _head_substitute_token_id(tokenizer) -> int:
     """The base's role-open marker id, which follows the last turn's close."""
     fmt = detect_template_format(tokenizer.chat_template)
     if fmt is None:
@@ -307,8 +309,8 @@ def refresh_switch_control_lut(model) -> bool:
     specific to ``--enable-audio`` rather than universal.
 
     Extracted from ``build()`` so the rebuild can be tested without composing a
-    real checkpoint (the real audio-compose tests are gated behind
-    ``GRANITE_SWITCH_E2E_MODELS=1``, unset in CI).
+    real checkpoint (the real audio-compose tests run only in the
+    release tier, not on PRs).
 
     Args:
         model: Composed model, after ``resize_token_embeddings``.
@@ -368,7 +370,7 @@ def _extract_hf_snapshot_commit(adapter_path):
 
     Returns ``None`` when the adapter is not a HuggingFace snapshot —
     including local-path adapters, YAML-declared adapters pointing to
-    arbitrary locations, and built-in slots (``adapter_path is None``). The
+    arbitrary locations, and built-in adapters (``adapter_path is None``). The
     gate is containment under :data:`huggingface_hub.constants.HF_HUB_CACHE`,
     which rules out paths that happen to contain a ``snapshots/<40 hex>``
     segment by coincidence.
@@ -893,7 +895,7 @@ Examples:
         type=str,
         nargs="*",
         default=[],
-        help="Names for built-in (empty LoRA) adapter slots",
+        help="Names for built-in (empty LoRA) adapters",
     )
     parser.add_argument(
         "--lora-rank",
@@ -953,6 +955,16 @@ Examples:
             "(all fields null) instead of failing. Default: fail when an "
             "adapter's io.yaml is missing."
         ),
+    )
+    parser.add_argument(
+        "--decision-adapter",
+        dest="decision_adapters",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help="Declare an adapter as a decision adapter for vLLM's /v1/systemone. Its "
+        "io.yaml must carry a 'decision:' block (see docs/DECISION_ADAPTERS.md). "
+        "Repeatable; the first is the default.",
     )
     parser.add_argument(
         "--enable-audio",
@@ -1151,7 +1163,7 @@ def build():
     step_start = time.time()
 
     discovered_adapters = []
-    probe_meta: dict[str, dict] = {}
+    head_meta: dict[str, dict] = {}
     if args.adapters:
         print("\n" + "=" * 80)
         print("Processing adapters")
@@ -1193,9 +1205,9 @@ def build():
                     print(msg)
                 discovered_adapters.extend(found)
             elif (path := Path(entry)).is_file() and path.suffix in (".yaml", ".yml"):
-                found, manifest_probe_meta = discover_adapters_from_yaml(entry)
+                found, manifest_head_meta = discover_adapters_from_yaml(entry)
                 discovered_adapters.extend(found)
-                probe_meta.update(manifest_probe_meta)
+                head_meta.update(manifest_head_meta)
             else:
                 # Single adapter directory
                 resolved = Path(resolved_path)
@@ -1229,7 +1241,7 @@ def build():
         return 1
 
     # Combine external + built-in adapter lists.
-    # External adapters occupy slots 0..N-1, built-ins occupy N..N+M-1.
+    # External adapters occupy indices 0..N-1, built-ins occupy N..N+M-1.
     # Tuples are 4-element: (path, name, technology, source)
     # Shadow Residual is read out of the weights, not out of the
     # adapter_name/model/technology/ path (which only ever spells alora/lora, and
@@ -1237,34 +1249,40 @@ def build():
     # token lands, and SR has exactly one usable activation point — the anchor at
     # the end of the generation prompt — so a mislabelled SR checkpoint must not
     # be able to fall through to aLoRA or sequence-start placement.
-    # A probe slot is labelled here for the same reason: its control token is
-    # an end-locator, which is a placement mode, not a weight format, and the
-    # manifest's ``kind`` decides it. An adapter satisfies at most one test -- an SR
-    # adapter carries ``cross_stream`` weights, a probe slot carries a
-    # probe head instead -- and SR goes first because it is read from the
-    # artifact rather than from a label.
+    # A head shadow stream is labelled with its shadow stream type (the manifest's ``kind``), so
+    # BUILD.md and adapter_index.json show "probe" or a plugin's name. Its
+    # marker goes last whatever the type: the tokenizer setup finds head shadow streams
+    # by name (head_names), not by label. An adapter satisfies at most one
+    # test -- an SR adapter carries ``cross_stream`` weights, a head shadow stream
+    # carries a head's weights instead -- and SR goes first because it is read
+    # from the artifact rather than from a label.
+    head_kinds = {
+        name: meta["kind"]
+        for name, meta in head_meta.items()
+        if meta.get("kind", "lora") != "lora"
+    }
     external_discovered = [
         (
             path,
             name,
             ANCHOR_MODE_SR
             if path and is_shadow_residual_adapter(path)
-            else ANCHOR_MODE_PROBE
-            if probe_meta.get(name, {}).get("kind") == "probe"
-            else tech,
+            else head_kinds.get(name, tech),
             source,
         )
         for path, name, tech, source in discovered_adapters
     ]
+    # External LoRA shadow streams first, then head shadow streams, each in manifest order (a
+    # stable sort; False sorts before True). The composer takes any order when
+    # the config has shadow stream entries; this keeps the shadow stream layout of checkpoints
+    # composed before shadow stream entries. Only the external shadow streams are sorted: the
+    # built-ins must follow all of them, because the composer reads the first
+    # len(adapter_paths) shadow streams as external and the rest as built-ins.
+    external_discovered.sort(key=lambda t: t[1] in head_kinds)
     built_in_discovered = [
         (None, name, "builtin", None) for name in (args.built_in_adapters or [])
     ]
     all_discovered = external_discovered + built_in_discovered
-
-    # Order LoRA slots first, probe slots last (Python sorts False before True)
-    all_discovered.sort(
-        key=lambda t: probe_meta.get(t[1], {}).get("kind", "lora") == "probe"
-    )
 
     has_external = len(external_discovered) > 0
     has_built_in = len(built_in_discovered) > 0
@@ -1314,7 +1332,9 @@ def build():
         # not evict them from additional_special_tokens.
         special_tokens,
         adapter_substitute_token_ids,
-    ) = build_control_token_lists(tokenizer, all_discovered, args.base_reset_token)
+    ) = build_control_token_lists(
+        tokenizer, all_discovered, args.base_reset_token, head_names=head_kinds
+    )
 
     # Audio cascade: add the <|audio|> marker token before the embedding resize.
     #
@@ -1350,7 +1370,7 @@ def build():
     sr_substitute_token_ids: dict[str, int] = {}
     if normalized_type.startswith("granite"):
         _fmt_name, sr_substitute_token_ids = configure_chat_template(
-            tokenizer, all_discovered
+            tokenizer, all_discovered, head_names=head_kinds
         )
         if audio_enabled:
             # Make the chat template emit <|audio|> for audio content parts so
@@ -1361,6 +1381,13 @@ def build():
             configure_audio_chat_template(tokenizer)
     else:
         print("  Skipping chat template configuration (non-Granite model)")
+
+    # Probed on the composed chat template, so it must follow configure_chat_template.
+    decision_kwargs = (
+        resolve_decision_specs(all_discovered, args.decision_adapters, tokenizer)
+        if args.decision_adapters
+        else {}
+    )
 
     new_vocab_size = len(tokenizer)
     print(f"\nStep 1 complete in {time.time() - step_start:.2f}s")
@@ -1381,7 +1408,7 @@ def build():
         print(f"        {label}")
     print()
 
-    optional_kwargs = {}
+    optional_kwargs = dict(decision_kwargs)
     if args.switch_head_dim is not None:
         optional_kwargs["switch_head_dim"] = args.switch_head_dim
     # Coded-engine (MultiSwitch) params. These flow through
@@ -1418,60 +1445,52 @@ def build():
                 _anchor_text, _sub, _mode = load_activation_anchor(_path, tokenizer)
             adapter_substitute_token_ids[_sub_offset + _i] = _sub
 
-    # adapter_kinds marks which slots are probes (same control token as a
-    # LoRA); resolve each slot's label words to token ids for the vLLM verdict.
-    if probe_meta:
-        adapter_kinds = [
-            probe_meta.get(name, {}).get("kind", "lora") for name in adapter_names
-        ]
-        probe_names = [
-            name
-            for name in adapter_names
-            if probe_meta.get(name, {}).get("kind") == "probe"
-        ]
-
-        if probe_names:
-            # Full width (length num_adapters, indexed by adapter_index - 1): each
-            # probe slot's label token ids. The config derives the per-slot
-            # counts and the padded bank width from this.
-            per_slot_label_names: list[list[str] | None] = []
-            per_slot_label_token_ids: list[list[int] | None] = []
-            # Full width too: each probe slot's read layer (None = final).
-            per_slot_read_layer: list[int | None] = []
-            for name, kind in zip(adapter_names, adapter_kinds):
-                if kind != "probe":
-                    per_slot_label_names.append(None)
-                    per_slot_label_token_ids.append(None)
-                    per_slot_read_layer.append(None)
-                    continue
-                labels = probe_meta[name].get("labels")
-                if not labels:
-                    raise ValueError(
-                        f"Adapter '{name}' is declared kind=probe but has no "
-                        f"'labels' in the manifest. Probe slots need label "
-                        f"words (e.g. labels: [safe, unsafe]) so the verdict exit "
-                        f"can emit them."
-                    )
-                label_names = list(labels)
-                per_slot_label_names.append(label_names)
-                per_slot_label_token_ids.append(
-                    resolve_label_token_ids(tokenizer, label_names)
+    # Head shadow streams: one shadow stream entry per shadow stream (granite_switch.shadow_streams). A head
+    # shadow stream's type is its manifest ``kind``; its label words become the output
+    # token ids, ``layer`` its read layer. Every head type goes through the
+    # same code; the type itself checks its settings when the model is built.
+    if any(m.get("kind", "lora") != "lora" for m in head_meta.values()):
+        shadow_streams = []
+        head_rows: dict[str, int] = {}
+        print("\nHead shadow streams:")
+        for name in adapter_names:
+            meta = head_meta.get(name, {})
+            kind = meta.get("kind", "lora")
+            if kind == "lora":
+                shadow_streams.append({"type": "lora"})
+                continue
+            output = dict(meta.get("output") or {})
+            labels = meta.get("labels")
+            if labels:
+                output["token_ids"] = resolve_label_token_ids(tokenizer, list(labels))
+            if not output.get("token_ids"):
+                raise ValueError(
+                    f"Adapter '{name}' is declared kind={kind} but has no output "
+                    f"tokens. Give 'labels' (words, e.g. labels: [safe, unsafe]) or "
+                    f"'output: {{token_ids: [...]}}' so its scores have tokens to land on."
                 )
-                per_slot_read_layer.append(probe_meta[name].get("layer"))
-
-            optional_kwargs["adapter_kinds"] = adapter_kinds
-            optional_kwargs["probe_label_token_ids"] = per_slot_label_token_ids
-            optional_kwargs["probe_read_layers"] = per_slot_read_layer
-            print("\nProbe slots:")
-            for name, words, ids, layer in zip(
-                adapter_names,
-                per_slot_label_names,
-                per_slot_label_token_ids,
-                per_slot_read_layer,
-            ):
-                if ids is not None:
-                    where = "final norm" if layer is None else f"layer {layer}"
-                    print(f"  {name} → labels {words} → token ids {ids} @ {where}")
+            output.setdefault("mode", "select")
+            row = head_rows.get(kind, 0)
+            head_rows[kind] = row + 1
+            entry = {
+                "type": kind,
+                "read_layer": meta.get("layer"),
+                "head_row": row,
+                "output": output,
+            }
+            if meta.get("settings"):
+                entry["settings"] = dict(meta["settings"])
+            shadow_streams.append(entry)
+            where = (
+                "final norm"
+                if entry["read_layer"] is None
+                else f"layer {entry['read_layer']}"
+            )
+            print(
+                f"  {name} ({kind}) → {output['mode']} over token ids "
+                f"{output['token_ids']} @ {where}"
+            )
+        optional_kwargs["shadow_streams"] = shadow_streams
 
     model = GraniteSwitchComposer.from_base_and_adapters(
         base_model_name_or_path=base_model_local_path,
@@ -1541,15 +1560,24 @@ def build():
     print("Generating compose report...")
     print("=" * 80)
     if hasattr(model, "_build_mappings"):
+        # The report analyzes LoRA weights, so it gets the LoRA shadow streams only, in
+        # shadow stream order (their row order): a head folder carries a head, not
+        # adapter_model.safetensors.
+        lora_report = [
+            (path, name)
+            for path, name, _tech, _src in all_discovered
+            if path is not None
+            and head_meta.get(name, {}).get("kind", "lora") == "lora"
+        ]
         generate_compose_report(
             base_mapping=model._build_mappings["base"],
             adapter_mapping=model._build_mappings["adapter"],
             output_path=args.output,
             model=model,
-            adapter_paths=adapter_paths,
-            adapter_names=adapter_names,
+            adapter_paths=[path for path, _ in lora_report],
+            adapter_names=[name for _, name in lora_report],
             arch=arch,
-            source_analysis=model._build_mappings.get("source_analysis"),
+            source_analysis=model._build_mappings.get("source_analysis") or None,
         )
         print(f"Compose report saved to {args.output}/compose_report.json")
 

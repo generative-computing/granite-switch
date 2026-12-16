@@ -20,7 +20,7 @@ from .validator import validate_all_parameters, validate_cross_stream_population
 from .weight_transfer import (
     transfer_adapter_weights,
     transfer_base_weights,
-    transfer_probe_weights,
+    transfer_head_weights,
 )
 
 
@@ -62,7 +62,7 @@ class GraniteSwitchComposer:
                 ``adapter_paths`` is non-empty; one per adapter.
             adapter_names: Display names for each adapter (external + built-in).
                 When ``None``, derived from the directory structure.
-            built_in_adapter_names: Names for built-in (empty LoRA) adapter slots.
+            built_in_adapter_names: Names for built-in (empty LoRA) adapters.
             built_in_lora_rank: LoRA rank for built-in adapters.
             built_in_lora_alpha: LoRA alpha for built-in adapters.
             **kwargs: Additional arguments passed to ``GraniteSwitchConfig``.
@@ -84,29 +84,54 @@ class GraniteSwitchComposer:
         num_built_in = len(built_in_adapter_names)
         num_total = num_external + num_built_in
 
-        # Partition external slots by kind.
-        ext_kinds = kwargs.get("adapter_kinds")
+        # Partition external shadow streams by shadow stream type: "lora" for adapters, any
+        # other (registered) type for head shadow streams. With ``shadow_streams`` given, a
+        # shadow stream's kind is its shadow stream's type.
+        shadow_streams = kwargs.get("shadow_streams")
+        if shadow_streams is not None:
+            from granite_switch.shadow_streams.spec import parse_entries
+
+            specs = parse_entries(shadow_streams, num_total)
+            if any(s.is_head for s in specs[num_external:]):
+                raise ValueError(
+                    "Built-in shadow streams are empty LoRA adapters, not head shadow streams."
+                )
+        ext_kinds = (
+            [s.type for s in specs]
+            if shadow_streams is not None
+            else kwargs.get("adapter_kinds")
+        )
         if ext_kinds is None:
             ext_kinds = ["lora"] * num_external
         else:
             ext_kinds = list(ext_kinds)[:num_external]
-        lora_slots = [i for i in range(num_external) if ext_kinds[i] != "probe"]
-        probe_slots = [i for i in range(num_external) if ext_kinds[i] == "probe"]
+        lora_shadow_streams = [i for i in range(num_external) if ext_kinds[i] == "lora"]
+        head_shadow_streams = [i for i in range(num_external) if ext_kinds[i] != "lora"]
 
-        # Compose orders LoRAs first, probes last, so probe slots must
-        # form a contiguous suffix (LoRAs occupy 0..k-1, probes k..).
-        if probe_slots and probe_slots != list(
-            range(lora_slots[-1] + 1 if lora_slots else 0, num_external)
+        # A legacy compose (no ``shadow_streams``) gives every shadow stream a row in
+        # every LoRA tensor, the row equal to its position; LoRA weights are
+        # transferred in path order, so its LoRA shadow streams must lead. A compose with
+        # ``shadow_streams`` numbers each bank's rows itself, so order is free.
+        if (
+            shadow_streams is None
+            and head_shadow_streams
+            and head_shadow_streams
+            != list(
+                range(
+                    lora_shadow_streams[-1] + 1 if lora_shadow_streams else 0,
+                    num_external,
+                )
+            )
         ):
             raise ValueError(
-                "Probe slots must form a contiguous suffix (all LoRA slots "
-                f"first, then probes); got kinds {ext_kinds}. Order the "
+                "Head shadow streams must form a contiguous suffix (all LoRA shadow streams "
+                f"first, then heads); got kinds {ext_kinds}. Order the "
                 "adapters LoRAs-first (compose does this automatically)."
             )
-        lora_adapter_paths = [adapter_paths[i] for i in lora_slots]
-        probe_adapter_paths = [adapter_paths[i] for i in probe_slots]
+        lora_adapter_paths = [adapter_paths[i] for i in lora_shadow_streams]
+        head_adapter_paths = [adapter_paths[i] for i in head_shadow_streams]
         lora_adapter_names = (
-            [adapter_names[i] for i in lora_slots]
+            [adapter_names[i] for i in lora_shadow_streams]
             if adapter_names is not None
             else None
         )
@@ -116,7 +141,7 @@ class GraniteSwitchComposer:
         print(f"Loading config from {base_model_name_or_path}...")
         base_config = load_base_config(base_model_name_or_path)
 
-        # Classify adapting slots as single-stream (LoRA/aLoRA) or dual-stream
+        # Classify the adapters as single-stream (LoRA/aLoRA) or dual-stream
         # (Shadow Residual). Probe heads can read either decoder mode.
         sr_adapters = []
         non_sr_adapters = []
@@ -171,8 +196,8 @@ class GraniteSwitchComposer:
             )
 
         # adapter_ranks/adapter_alphas stay full external width (one entry per
-        # slot, probes included) so config.adapter_ranks is length
-        # num_adapters. A probe slot itself has no LoRA weights.
+        # shadow stream, heads included) so config.adapter_ranks is length
+        # num_adapters. A head shadow stream itself has no LoRA weights.
         if lora_adapter_paths:
             lora_rank, _lora_alpha, lora_ranks, lora_alphas = detect_lora_config(
                 lora_adapter_paths
@@ -183,13 +208,13 @@ class GraniteSwitchComposer:
                 adapter_names=lora_adapter_names,
             )
 
-            # LoRAs lead, probes follow, so the full lists are a concat:
-            # detected LoRA values, then a placeholder per probe slot. The
-            # placeholder is the detected max rank, keeping max(adapter_ranks) ==
-            # max_lora_rank.
-            num_ext_probe = num_external - len(lora_slots)
-            adapter_ranks = list(lora_ranks) + [lora_rank] * num_ext_probe
-            adapter_alphas = list(lora_alphas) + [float(lora_rank)] * num_ext_probe
+            # Scatter the detected values back to shadow stream positions; a head shadow stream
+            # gets the detected max rank as a placeholder (it has no LoRA row in
+            # a compose with shadow stream entries), keeping max(adapter_ranks) == max_lora_rank.
+            adapter_ranks = [lora_rank] * num_external
+            for shadow_stream, rank in zip(lora_shadow_streams, lora_ranks):
+                adapter_ranks[shadow_stream] = rank
+            adapter_alphas = list(lora_alphas)
 
             # Extend adapter_ranks with built-in entries
             if num_built_in > 0:
@@ -203,9 +228,9 @@ class GraniteSwitchComposer:
                     list(adapter_ranks) + [built_in_lora_rank] * num_built_in
                 )
                 lora_rank = max(lora_rank, built_in_lora_rank)
-        elif probe_adapter_paths or num_built_in > 0:
-            # No LoRA slots but the model still has slots (probe and/or
-            # built-in). Give every slot a placeholder LoRA rank so the
+        elif head_adapter_paths or num_built_in > 0:
+            # No LoRA shadow streams but the model still has shadow streams (heads and/or
+            # built-in). Give every shadow stream a placeholder LoRA rank so the
             # (unused) LoRA bank is well-formed and config validation passes.
             lora_rank = built_in_lora_rank
             adapter_ranks = [built_in_lora_rank] * num_total
@@ -305,14 +330,13 @@ class GraniteSwitchComposer:
 
         if lora_adapter_paths:
             # --- Step 7: Transfer LoRA adapter weights ---
-            # LoRAs are the contiguous leading slots, so the leading k entries of
-            # adapter_ranks/adapter_alphas are exactly the LoRA slots' values and
-            # each path's list position is its bank row (no slot remapping).
-            n_lora = len(lora_adapter_paths)
+            # LoRA path i fills LoRA row i: the rows follow the adapter shadow streams'
+            # order (a legacy compose's LoRA shadow streams lead, checked above),
+            # and adapter_alphas holds one alpha per LoRA path, in path order.
             adapter_mapping = transfer_adapter_weights(
                 lora_adapter_paths,
                 model,
-                list(adapter_alphas)[:n_lora],
+                list(adapter_alphas),
                 arch,
             )
 
@@ -331,16 +355,12 @@ class GraniteSwitchComposer:
         else:
             adapter_mapping = {}
 
-        if probe_adapter_paths:
-            # --- Step 7b: Transfer trained probe-head weights ---
-            # Each slot's head is validated against its own label count and
-            # copied into the top rows of the padded bank.
-            transfer_probe_weights(
-                probe_adapter_paths,
-                probe_slots,
-                model,
-                num_labels_per_slot=switch_config.probe_num_labels_per_slot,
-                hidden_size=switch_config.hidden_size,
+        if head_adapter_paths:
+            # --- Step 7b: Transfer trained head weights ---
+            # Each shadow stream's type reads its own weights file and copies it into
+            # the shadow stream's row of that type's bank (granite_switch.shadow_streams).
+            transfer_head_weights(
+                head_adapter_paths, [i + 1 for i in head_shadow_streams], model
             )
 
         print("\nModel created successfully!")

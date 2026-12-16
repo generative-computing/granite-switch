@@ -458,9 +458,10 @@ Placement is entirely the chat template's decision. The composer writes the rule
 | LoRA | sequence position 0, before the first role marker | never | routing carries forward, so position 0 is how "applies to everything" is expressed |
 | aLoRA, user-message trigger | before the trigger text, in the *last* message containing it | only if the trigger is in this turn | the adapter was trained to switch on exactly that text |
 | aLoRA, assistant-boundary trigger | just before the generation prompt | always | fallback path, `alora_target_idx == -1` |
+| aLoRA, user-role-header trigger (`<\|start_of_role\|>user<\|end_of_role\|>`) | in place of the role marker of the *last rendered* user header | when this turn renders the last user header | PEFT / vLLM aLoRA start at the last occurrence of the invocation tokens; on 4.1 that header also opens a group of tool results |
 
 ```python
-# two-pass Jinja placement -- src/granite_switch/composer/tokenizer_setup.py:302-311
+# two-pass Jinja placement -- src/granite_switch/composer/tokenizer_setup.py (configure_chat_template)
 pass 1  (before the message loop)  scan for the last user message containing the decoded
                                    invocation text; store its index in ns.alora_target_idx
                                    (stays -1 when not found)
@@ -468,7 +469,16 @@ pass 2  (inside the loop)          when the current message is the target, split
                                    the invocation text and rejoin with the control token
                                    inserted before the final occurrence
 fallback (before add_generation_prompt)  fires when alora_target_idx == -1
+role header (around the loop; only composed in for such an adapter)
+                                   the loop renders into _gs_role_body; the last occurrence of
+                                   the user header in it becomes <|name|> + header minus its
+                                   role marker. Pass 1, pass 2 and the fallback skip the adapter.
+                                   (_wrap_message_loop_for_role_header_alora; granite_format only)
 ```
+
+A user-role-header trigger is template markup, never message content, so pass 1 cannot find it, and the fallback would switch the adapter on at the assistant header, one turn later than it was trained. The role-header placement follows the rendered text rather than the message roles. That is what PEFT matches too: the header inside a message's content tokenizes to the same special tokens.
+
+Any other aLoRA trigger that contains template markup is rejected when the model is composed. This covers another role's header, part of a header, a header followed by text, and a sequence across a turn boundary. Such a trigger is never found in message content, so it would silently take the fallback and switch on at the generation prompt. The three supported forms are text inside the last user message, the user role header, and the start of the assistant generation prompt.
 
 ### Why a rendered aLoRA reads `<|unc|>certainty>`
 
@@ -569,7 +579,7 @@ An fp8 cache would saturate the mask and collapse the codeword separation the ga
 
 ### One render emits one control token -- *(template limit, not engine)*
 
-The template keys off a single scalar `adapter_name`, so one `apply_chat_template` call yields one token for `single` and `multi` alike. Reaching MultiSwitch's actual shape -- several control tokens in one sequence -- means assembling token ids rather than rendering, which is what PRESERVE does and what `tests/hf/test_multi_switch_alora.py` does by concatenating two renders. So: *one token per render*, not one token per request.
+The template keys off a single scalar `adapter_name`, so one `apply_chat_template` call yields one token for `single` and `multi` alike. Reaching MultiSwitch's actual shape -- several control tokens in one sequence -- means assembling token ids rather than rendering, which is what PRESERVE does and what `tests/hf/test_multi_switch_real_checkpoint.py` does by concatenating two renders. So: *one token per render*, not one token per request.
 
 ### Control tokens are freely generatable -- *(by design)*
 
@@ -605,12 +615,9 @@ Test counts are `grep -c '^\s*def test_'` over the tree. Two files shrank in the
 | `tests/unit/test_conversation_lora_rule.py` | 8 | a LoRA turn falls back to a full render |
 | **HF backend -- CPU** |  |  |
 | `tests/hf/test_multi_switch.py` | 12 | the engine across attention backends; `TestReturnToBaseCoded` |
-| `tests/hf/test_multi_switch_alora.py` | 9 | two aLoRA adapters in *one* sequence |
 | `tests/hf/test_multi_switch_buffers.py` | 4 | the codebook and LUT surviving a save/load round trip |
-| `tests/hf/test_multi_switch_e2e.py` | 9 | compose -> load -> forward |
+| `tests/hf/test_multi_switch_real_checkpoint.py` | 31 | real LoRA / aLoRA / mixed checkpoints: compose -> load -> forward -> generate; template placement, multi-turn, long prompts, two aLoRAs in one sequence, re-save |
 | `tests/hf/test_multi_switch_generate.py` | 6 | the `kv_len` mask fix; a prefill-only control token routing every later decode step |
-| `tests/hf/test_multi_switch_mixed_tech.py` | 7 | LoRA + aLoRA in one checkpoint |
-| `tests/hf/test_multi_switch_realistic.py` | 7 | chat template, real multi-turn, long prompts |
 | `tests/hf/test_conversation_routing.py` | 4 | the policy's ids actually routing as claimed |
 | **composer** |  |  |
 | `tests/composer/test_base_reset_token.py` | 11 | the engine driven by exactly what compose emits |

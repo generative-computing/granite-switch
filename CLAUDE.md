@@ -22,6 +22,17 @@ granite-switch/
 │       ├── config.py                    # Unified GraniteSwitchConfig
 │       ├── conversation.py              # Conversation: multi-turn, per-turn adapter, KV-history policy
 │       ├── token_exchange.py            # Control-token -> substitute-id LUT (shared by both backends)
+│       ├── decision_spec.py             # io.yaml `decision:` block: validate, render, activation probe
+│       │
+│       ├── shadow_streams/              # Shadow Stream API: what each shadow stream runs (an adapter or a head)
+│       │   ├── __init__.py              # HeadType, register_head_type, shadow_stream_specs
+│       │   ├── spec.py                  # Shadow stream entries: parsing, refusals
+│       │   ├── legacy.py                # Checkpoints without shadow stream entries: their probe fields
+│       │   ├── registry.py              # HeadType contract + `granite_switch.shadow_streams` entry points
+│       │   ├── routing.py               # Load-time tables: bank rows, LoRA rows, markers, read layers
+│       │   ├── outputs.py               # Output modes (select, merge) applied to the logits
+│       │   ├── split.py                 # Split the switch's per-token index into LoRA and head indices
+│       │   └── types/probe/             # Built-in probe type + its HF and vLLM modules
 │       │
 │       ├── composer/                    # Compose system (requires [compose] extra)
 │       │   ├── __init__.py
@@ -30,6 +41,7 @@ granite-switch/
 │       │   ├── arch.py                  # Architecture definitions
 │       │   ├── compose_granite_switch.py  # Main compose script (CLI entry point)
 │       │   ├── compose_utils.py           # GraniteSwitchComposer class
+│       │   ├── decision_config.py       # --decision-adapter resolution + stamp CLI for composed checkpoints
 │       │   ├── tokenizer_setup.py       # Tokenizer configuration for control tokens
 │       │   ├── validator.py             # Compose validation checks
 │       │   ├── weight_remapper.py       # Adapter name remapping (AdapterRemapper)
@@ -59,6 +71,7 @@ granite-switch/
 │       └── vllm/                        # vLLM backend (requires [vllm] extra)
 │           ├── __init__.py              # register() for vLLM plugin system
 │           ├── granite_switch_model.py  # GraniteSwitch{Model,ForCausalLM}: LoRA + SR, TP/PP
+│           ├── structured_decisions.py  # /v1/systemone read strategy (vLLM >= 0.32 general plugin)
 │           ├── core/
 │           │   ├── __init__.py
 │           │   ├── lora.py              # SwitchedLoRALinear (SWITCH kernel backend)
@@ -147,7 +160,8 @@ from granite_switch.composer import GraniteSwitchComposer
 **All `.md` documentation files MUST go in a `docs/` directory:**
 
 - **Root-level docs (`docs/`)**: Cross-implementation documentation, guides, and architecture docs
-- **Exceptions**: Only `CLAUDE.md` and `README.md` may be at the repository root
+- **Exceptions**: Only `CLAUDE.md`, `README.md`, `CHANGELOG.md` and `CONTRIBUTING.md` may be at the repository root
+- **Changelog**: the root `CHANGELOG.md` is the project's only changelog; add release notes there, never in a new file under `docs/`
 
 ### Test Files (Python)
 
@@ -499,8 +513,10 @@ This repo uses [pre-commit](https://pre-commit.com/) (ruff, hygiene hooks, SPDX-
 - `docs/GIT_WORKFLOW.md` - Git branching strategy and commit guidelines
 - `docs/SUPPORTED_MODELS.md` - Model compatibility
 - `docs/SR_ARCHITECTURE.md` - Shadow Residual dual-stream architecture
+- `docs/SHADOW_STREAM_API.md` - Shadow stream entries, head shadow streams (probes, plugins), writing a head type
 - `docs/MULTISWITCH_EXPLAINED.md` - MultiSwitch coded-memory routing engine and its limits
 - `docs/AUDIO.md` - Audio input (ASR cascade)
+- `docs/DECISION_ADAPTERS.md` - Decision adapters on vLLM's (>=0.32) `/v1/systemone` (io.yaml `decision:` block, compose, stamp)
 - `docs/CICD.md` - Pre-commit hooks and CI setup
 
 ## Git Workflow

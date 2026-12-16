@@ -59,6 +59,36 @@ class TestAdapterIndicesWiring:
         _run_inner_class("TestAdapterIndicesWiring")
 
 
+class TestProbeShadowStreamRouting:
+    def test_suite(self):
+        _run_inner_class("TestProbeShadowStreamRouting")
+
+
 class TestKVVisibility:
     def test_suite(self):
         _run_inner_class("TestKVVisibility")
+
+
+class TestShadowStreamCompactRows:
+    def test_suite(self):
+        _run_inner_class("TestShadowStreamCompactRows")
+
+
+class TestShadowStreamHeadsOnly:
+    def test_suite(self):
+        _run_inner_class("TestShadowStreamHeadsOnly")
+
+
+class TestShadowStreamPluginMerge:
+    def test_suite(self):
+        _run_inner_class("TestShadowStreamPluginMerge")
+
+
+class TestShadowStreamHeadOutputFit:
+    def test_suite(self):
+        _run_inner_class("TestShadowStreamHeadOutputFit")
+
+
+class TestShadowStreamPersistentBuffers:
+    def test_suite(self):
+        _run_inner_class("TestShadowStreamPersistentBuffers")
