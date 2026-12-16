@@ -227,9 +227,10 @@ While in pre-1.0, increment `MINOR` for new features and `PATCH` for bug fixes. 
 
 **PR runs download no real model.** A test that needs a Granite base or an
 adapter library runs twice: once on a fake on every PR run, and once on the real
-model in the release tier, marked `release`. (The exception is the older tests
-gated on `GRANITE_SWITCH_E2E_MODELS=1`, which still name real models and skip
-unless it is set.) Release tests are excluded from every other scope (`addopts`
+model in the release tier, marked `release`. (The one exception predates this scheme:
+`tests/integration/test_conversation_concurrency.py`, gated on
+`GRANITE_SWITCH_E2E_MODELS=1`, serves a pre-composed checkpoint from
+`GRANITE_SWITCH_CONV_DIR` and skips unless both are set.) Release tests are excluded from every other scope (`addopts`
 and each `-m` filter carry `not release`, because a `-m` on the command line
 replaces `addopts` instead of adding to it) and run with the
 `release` GPU suite (`/gpu-test-release`), on a 2-GPU pod like `multi`: the

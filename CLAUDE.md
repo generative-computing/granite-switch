@@ -243,8 +243,8 @@ pytest tests/ -k "pattern" -v -s --tb=short -x
 # Select by marker: -m replaces addopts, so keep the exclusions (see gotcha 5a)
 pytest tests/ -m "audio and not deep and not release" -v -s --tb=short -x
 
-# The release tier (real models from the Hub) only
-pytest tests/ -m release -v -s --tb=short -x
+# The release tier (real models from the Hub) only; same filter as /gpu-test-release
+pytest tests/ -m "release and not deep" -v -s --tb=short -x
 ```
 
 ### vLLM Deployment
@@ -419,8 +419,10 @@ tokenizer is byte-level). A `-m` on the command line **replaces** `addopts`'s
 `-m "not deep and not release"`, so any hand-written `-m` must add
 `and not deep and not release` back, or the run silently includes the whole release
 tier. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md#tests-that-need-a-model), the
-design in [docs/CICD.md](docs/CICD.md#release-test-tier). The older
-`GRANITE_SWITCH_E2E_MODELS`-gated tests predate this; don't copy them.
+design in [docs/CICD.md](docs/CICD.md#release-test-tier). The one
+older test, `tests/integration/test_conversation_concurrency.py` (gated on
+`GRANITE_SWITCH_E2E_MODELS` + a pre-composed `GRANITE_SWITCH_CONV_DIR`), predates
+this; don't copy it.
 
 ### 6. HF Attention Backends and Causal Masking
 

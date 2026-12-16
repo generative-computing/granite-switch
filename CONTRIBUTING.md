@@ -126,17 +126,18 @@ filter instead of adding to it, so add the exclusions back yourself:
 
 ```bash
 pytest -m "audio and not deep and not release" tests/   # not: pytest -m audio
-pytest -m release tests/                                  # the release tier only
+pytest -m "release and not deep" tests/                  # the release tier only
 ```
 
 Without them, a run silently includes every release test and downloads real
 models. Every `-m` in the CI workflows carries these exclusions for the same
 reason.
 
-**Older end-to-end tests** gated on `GRANITE_SWITCH_E2E_MODELS=1` (for example
-`tests/hf/test_multi_switch_e2e.py`) still name real models directly and skip
-unless the variable is set. They predate this scheme; don't copy them as a
-template.
+**One older test predates this scheme:**
+`tests/integration/test_conversation_concurrency.py` is gated on
+`GRANITE_SWITCH_E2E_MODELS=1` and serves a checkpoint you have already composed,
+read from `GRANITE_SWITCH_CONV_DIR`; it skips unless both are set. Don't copy it
+as a template.
 
 ## Sign off your commits (DCO)
 
