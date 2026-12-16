@@ -56,7 +56,10 @@ register_structured_decisions = "granite_switch.vllm.structured_decisions:regist
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["--ignore=tests/_legacy", "-m", "not deep and not release"]
+# --durations prints the slowest tests at the end of every run. The GPU pod's log
+# is the only record of a cluster run, and before this it held no per-test times,
+# only the suite total, so there was no way to tell which tests the GPU time went to.
+addopts = ["--ignore=tests/_legacy", "-m", "not deep and not release", "--durations=50", "--durations-min=2"]
 markers = [
     "gpu: requires CUDA GPU",
     "vllm: requires vLLM installed",
@@ -96,7 +99,7 @@ vllm32     = ["vllm>=0.32.0,<0.33.0"]
 # `audio` is included so the audio tests can actually run: the ASR path needs
 # vLLM's audio deps (av/soundfile/resampy) at runtime, and no group pulled them
 # in before (integration tests failed with ModuleNotFoundError on a synced pod).
-dev        = ["pytest", "pytest-cov", { include-group = "vllm26" }, "granite-switch[hf,compose,audio]"]
+dev        = ["pytest", "pytest-cov", "pytest-xdist", { include-group = "vllm26" }, "granite-switch[hf,compose,audio]"]
 # The ceiling's dev flavour, and the GPU workflow's upper leg. There is no
 # `dev-vllm32` in between: a version-named group whose only consumer was this
 # alias made the ceiling a two-step indirection, where repointing one of the two
@@ -109,7 +112,7 @@ dev        = ["pytest", "pytest-cov", { include-group = "vllm26" }, "granite-swi
 # untested (`plumb_pyproject.py --check --final` enforces exactly that). During
 # the upgrade it was pointed at each added line in turn, one commit each, to
 # collect that line's own GPU evidence at its own sha.
-dev-latest = ["pytest", "pytest-cov", { include-group = "vllm32" }, "granite-switch[hf,compose,audio]"]
+dev-latest = ["pytest", "pytest-cov", "pytest-xdist", { include-group = "vllm32" }, "granite-switch[hf,compose,audio]"]
 test       = ["pytest", "pytest-cov", "bitsandbytes", "optimum-quanto", { include-group = "dev" }]
 
 [tool.uv]
