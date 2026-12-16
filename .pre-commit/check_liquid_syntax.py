@@ -24,12 +24,15 @@ from pathlib import Path
 
 DELIMITER_RE = re.compile(r"\{[{%]")
 RAW_BLOCK_RE = re.compile(r"\{%-?\s*raw\s*-?%\}.*?\{%-?\s*endraw\s*-?%\}", re.DOTALL)
-LIQUID_SUFFIXES = {".md", ".markdown"}
+# Jekyll's default markdown_ext list.
+LIQUID_SUFFIXES = {".md", ".markdown", ".mkdown", ".mkdn", ".mkd"}
+# Front matter: a first line of exactly three dashes, tolerating a BOM and trailing blanks.
+FRONT_MATTER_RE = re.compile(r"\A\ufeff?---[ \t]*\r?\n")
 
 
 def is_rendered(path: Path, text: str) -> bool:
     """Jekyll renders Markdown always, and any other file only with front matter."""
-    return path.suffix.lower() in LIQUID_SUFFIXES or text.startswith("---\n")
+    return path.suffix.lower() in LIQUID_SUFFIXES or bool(FRONT_MATTER_RE.match(text))
 
 
 def findings(path: Path) -> list[str]:
