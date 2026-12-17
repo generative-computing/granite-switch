@@ -139,10 +139,9 @@ same reason; the release leg selects `release` and keeps only `not deep`.
 - `tests/integration/test_conversation_concurrency.py` is gated on
   `GRANITE_SWITCH_E2E_MODELS=1` and serves a checkpoint you have already composed,
   read from `GRANITE_SWITCH_CONV_DIR`; it skips unless both are set.
-- `tests/composer/test_head_manifest_compose.py` (marked `requires_model`) and
-  `TestShadowResidualHistoryAdaptersTokenIds` in `tests/composer/test_chat_template.py`
-  fetch the real Granite tokenizers from the Hub, with no `release` marker; the
-  latter skips when the fetch fails.
+- `TestShadowResidualHistoryAdaptersTokenIds` in `tests/composer/test_chat_template.py`
+  fetches the real Granite tokenizers from the Hub, with no `release` marker, and
+  skips when the fetch fails.
 
 ## Keeping tests fast
 

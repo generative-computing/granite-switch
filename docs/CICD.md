@@ -244,9 +244,9 @@ While in pre-1.0, increment `MINOR` for new features and `PATCH` for bug fixes. 
 adapter library runs twice: once on a fake on every PR run, and once on the real
 model in the release tier, marked `release`. (A few older tests predate this scheme: `tests/integration/test_conversation_concurrency.py`,
 gated on `GRANITE_SWITCH_E2E_MODELS=1`, serves a pre-composed checkpoint from
-`GRANITE_SWITCH_CONV_DIR`; `tests/composer/test_head_manifest_compose.py` and
-`TestShadowResidualHistoryAdaptersTokenIds` in `tests/composer/test_chat_template.py`
-fetch the real Granite tokenizers without a `release` marker. See
+`GRANITE_SWITCH_CONV_DIR`; `TestShadowResidualHistoryAdaptersTokenIds` in
+`tests/composer/test_chat_template.py` fetches the real Granite tokenizers without a
+`release` marker. See
 [CONTRIBUTING.md](../CONTRIBUTING.md#tests-that-need-a-model).) Release tests are excluded from every other scope (`addopts`
 and each `-m` filter carry `not release`, because a `-m` on the command line
 replaces `addopts` instead of adding to it) and run with the

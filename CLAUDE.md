@@ -427,7 +427,7 @@ tier. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md#tests-that-need-a-model
 design in [docs/CICD.md](docs/CICD.md#release-test-tier). Older tests
 that predate this, listed in CONTRIBUTING.md, are not templates: don't copy
 `test_conversation_concurrency.py` (gated on `GRANITE_SWITCH_E2E_MODELS`) or the
-real-tokenizer fetches in `test_head_manifest_compose.py` and
+real-tokenizer fetch in
 `test_chat_template.py::TestShadowResidualHistoryAdaptersTokenIds`.
 
 ### 5b. A New Test Must Not Rebuild, Re-Start or Repeat What It Can Share
