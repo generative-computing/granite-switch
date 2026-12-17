@@ -632,8 +632,7 @@ Test counts are `grep -c '^\s*def test_'` over the tree. Two files shrank in the
 | `tests/integration/test_multi_switch_serving_e2e.py` | 1 | every forward traced from *inside* the engine process; adapter index compared per position against ground truth |
 | `tests/integration/test_multi_switch_vllm_generate.py` | 3 | a live vLLM engine via `llm.generate` |
 | `tests/integration/test_multi_switch_alora_cache.py` | 1 | aLoRA prefix-cache behaviour |
-| `tests/integration/test_conversation_prefix_cache.py` | 1 | the measured 80/99 vs 64/98 reuse |
-| `tests/integration/test_conversation_concurrency.py` | 2 | PRESERVE under interleaved traffic and under eviction |
+| `tests/integration/test_conversation_prefix_cache.py` | 3 | the measured 80/99 vs 64/98 reuse; PRESERVE under interleaved traffic and under eviction |
 
 > **Why the serving e2e traces from inside the engine**
 >

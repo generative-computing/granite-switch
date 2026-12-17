@@ -19,6 +19,10 @@ the checkpoint must really be ``switch_type=multi`` with >=2 aLoRA adapters; the
 trace hook must have fired; prefix caching must really be on (queries > 0); and
 turn 2 under PRESERVE must really carry two control tokens.
 
+The other two tests check PRESERVE with two conversations in flight and under
+cache eviction; ``_conversation_concurrency_worker.py`` describes them. All three
+serve the HF real-checkpoint suite's ``multi-alora`` checkpoint, composed once.
+
 Markers: slow + requires_model + gpu + release (run with ``pytest -m release``).
 
 STATUS: green on 1x A100 (vLLM 0.19.x, granite-4.1-3b + granitelib-rag aLoRA).
@@ -42,7 +46,6 @@ low, which the earlier "PRESERVE routed fewer positions" check would have accept
 """
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -51,7 +54,7 @@ from pathlib import Path
 import pytest
 
 WORKER = Path(__file__).parent / "_conversation_prefix_cache_worker.py"
-BUILD_TIMEOUT = 9000
+CONC_WORKER = Path(__file__).parent / "_conversation_concurrency_worker.py"
 SERVE_TIMEOUT = 3600
 
 pytestmark = [
@@ -62,8 +65,8 @@ pytestmark = [
 ]
 
 
-def _step(name, *cmd_args, timeout):
-    cmd = [sys.executable, str(WORKER), *cmd_args]
+def _step(name, *cmd_args, timeout, worker=WORKER):
+    cmd = [sys.executable, str(worker), *cmd_args]
     print(f"\n{'=' * 72}\n  Step: {name}\n{'=' * 72}")
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     if r.stdout:
@@ -76,21 +79,39 @@ def _step(name, *cmd_args, timeout):
     )
 
 
-def test_preserve_reuses_the_adapter_history():
-    external = os.environ.get("GRANITE_SWITCH_ALORA_DIR")
+@pytest.fixture(scope="module")
+def model_dir():
+    """aLoRA-only checkpoint: PRESERVE needs each turn's control token in that turn."""
+    from tests.hf.test_multi_switch_real_checkpoint import _compose
 
+    d = _compose("multi-alora")
+    cfg = json.loads((d / "config.json").read_text())
+    assert "ms_code_m" in cfg, "expected a MultiSwitch (coded) checkpoint"
+    return str(d)
+
+
+def _run_conc(command, model_dir, extra=()):
+    """Run one concurrency-worker command and return its JSON result."""
     with tempfile.TemporaryDirectory() as wd:
-        model_dir = external or str(Path(wd) / "conv_model")
+        out = str(Path(wd) / f"{command}.json")
+        _step(
+            command,
+            command,
+            "--model-path",
+            model_dir,
+            "--output-path",
+            out,
+            *extra,
+            timeout=SERVE_TIMEOUT,
+            worker=CONC_WORKER,
+        )
+        return json.loads(Path(out).read_text())
+
+
+def test_preserve_reuses_the_adapter_history(model_dir):
+    with tempfile.TemporaryDirectory() as wd:
         out_json = str(Path(wd) / "conv.json")
 
-        if not external:
-            _step(
-                "build (compose aLoRA multi)",
-                "build",
-                "--output-dir",
-                model_dir,
-                timeout=BUILD_TIMEOUT,
-            )
         _step(
             "serve (prefix caching ENABLED, both policies)",
             "serve",
@@ -330,3 +351,130 @@ def test_preserve_reuses_the_adapter_history():
     )
 
     print("\nMEASUREMENT COMPLETE.")
+
+
+def test_two_preserve_conversations_do_not_disturb_each_other(model_dir):
+    data = _run_conc("concurrent", model_dir)
+    assert not data.get("error"), data["error"]
+
+    solo, conc = data["arms"]["solo"], data["arms"]["conc"]
+    print(
+        f"\n  forwards      solo {solo['forwards']:>4d}   conc {conc['forwards']:>4d}"
+    )
+    print(
+        f"  co-batched    solo {solo['multi_request_forwards']:>4d}   "
+        f"conc {conc['multi_request_forwards']:>4d}"
+    )
+    for arm_name, arm in (("solo", solo), ("conc", conc)):
+        for label, c in arm["conversations"].items():
+            print(
+                f"  {arm_name}/{label}  prompt {c['prompt_len']:>4d}  "
+                f"attributed {len(c['routing']):>4d}  "
+                f"decode {c['decode_indices']}  want {c['expected_index']}"
+            )
+
+    # ── Anti-vacuity: the arm has to have been concurrent ────────────────────
+    assert conc["decode_windows_disjoint"], (
+        "the two conversations' prompt lengths are closer together than "
+        f"max_new_tokens={conc['max_new_tokens']}, so their decode seq_len windows "
+        "overlap and a decode row could belong to either. Attribution below would "
+        "be a coin toss. Widen the fillers so the prompt lengths differ by more "
+        "than max_new_tokens."
+    )
+    assert conc["multi_request_forwards"] > 0, (
+        "no forward carried more than one request, so the scheduler never "
+        "co-batched the two conversations and this arm says nothing about "
+        "concurrency. Raise max_num_seqs, or make the turns overlap for longer."
+    )
+
+    for label, c in conc["conversations"].items():
+        assert c["routing"], (
+            f"conversation {label}: no prompt position could be attributed, so the "
+            "comparison below would be vacuous"
+        )
+        assert c["decode_indices"] == [c["expected_index"]], (
+            f"conversation {label}: its answer was generated with adapter "
+            f"index(es) {c['decode_indices']}, wanted {c['expected_index']}. Under "
+            "concurrency a wrong index means one conversation's adapter leaked into "
+            "the other's generation."
+        )
+
+    # ── The claim: interleaving changes scheduling, not routing ──────────────
+    for label in conc["conversations"]:
+        s = solo["conversations"][label]["routing"]
+        c = conc["conversations"][label]["routing"]
+        shared = sorted(set(s) & set(c), key=int)
+        assert shared, (
+            f"conversation {label}: the solo and concurrent arms attributed no "
+            "position in common, so they cannot be compared. Cache state differs "
+            "between arms, so the sets differ -- but not to the point of disjoint."
+        )
+        disagreements = {p: (s[p], c[p]) for p in shared if s[p] != c[p]}
+        assert not disagreements, (
+            f"conversation {label} routed differently when run concurrently: "
+            f"{dict(list(disagreements.items())[:8])} (position: solo, conc). "
+            "Routing must depend only on the request's own tokens; a difference "
+            "here means a neighbour's request changed it."
+        )
+
+
+def test_correctness_survives_cache_eviction(model_dir):
+    data = _run_conc("evict", model_dir, extra=["--blocks", "16", "--turns", "4"])
+    assert not data.get("error"), data["error"]
+
+    print(f"\n  cache: {data['blocks']} blocks ({data['blocks'] * 16} tokens)")
+    hdr = (
+        f"\n  {'turn':>4s} {'prompt':>7s} {'hits':>6s} {'ceil':>6s} {'short':>6s} "
+        f"{'want':>5s}  decode  history"
+    )
+    print(hdr)
+    print("  " + "-" * (len(hdr) - 3))
+    for t in data["turns"]:
+        short = t["reusable_ceiling"] - t["hits_delta"]
+        print(
+            f"  {t['turn']:>4d} {t['prompt_len']:>7d} {t['hits_delta']:>6.0f} "
+            f"{t['reusable_ceiling']:>6d} {short:>6.0f} "
+            f"{t['expected_index']:>5d}  {t['decode_indices']!s:>8s}  "
+            f"{t['history_routing']}"
+        )
+
+    turns = data["turns"]
+    assert turns, "no turns were run"
+
+    # ── Anti-vacuity: eviction has to have actually bitten ──────────────────
+    # NOT "the final prompt exceeds the cache": a request larger than the whole
+    # cache cannot be served at all, so that condition can never hold on a run
+    # that produced results -- it made the first version of this test unsatisfiable
+    # rather than strict. Eviction is instead evidenced directly: hits below what
+    # the block arithmetic made available means blocks that should have been
+    # resident were not.
+    capacity = data["blocks"] * 16
+    shortfalls = {
+        t["turn"]: t["reusable_ceiling"] - t["hits_delta"]
+        for t in turns
+        if t["hits_delta"] < t["reusable_ceiling"]
+    }
+    assert shortfalls, (
+        f"every turn reused everything the block arithmetic allowed, so the "
+        f"{capacity}-token cache never evicted anything and this test measures the "
+        "same thing as the un-evicted suite. Add turns or lower --blocks -- but "
+        "not below one full request, or the server cannot serve at all."
+    )
+    print(
+        f"  eviction bit on turns {sorted(shortfalls)} "
+        f"(shortfall vs the block-math ceiling: {shortfalls})"
+    )
+
+    # ── The claim: the saving degrades, the routing does not ────────────────
+    for t in turns:
+        assert t["decode_indices"] == [t["expected_index"]], (
+            f"turn {t['turn']}: generated with adapter index(es) "
+            f"{t['decode_indices']}, wanted {t['expected_index']}. Cache pressure "
+            "must cost recomputation, never correctness -- evicted blocks are "
+            "recomputed from the same ids and must reproduce the same routing."
+        )
+        assert t["answer_ids_source"] == "logprobs", (
+            f"turn {t['turn']}: the answer was re-encoded from text, so the "
+            "transcript may not match what was sent and any hit rate below is "
+            "unattributable to eviction"
+        )

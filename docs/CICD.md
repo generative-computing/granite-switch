@@ -256,8 +256,7 @@ behind its Hub repo.
   `tests/integration/test_multi_switch_vllm_generate.py`,
   `tests/integration/test_multi_switch_serving_e2e.py`,
   `tests/integration/test_multi_switch_alora_cache.py`,
-  `tests/integration/test_conversation_prefix_cache.py`,
-  `tests/integration/test_conversation_concurrency.py` and
+  `tests/integration/test_conversation_prefix_cache.py` and
   `tests/vllm/test_pipeline_parallelism_equivalence.py` (2 GPUs).
 
 **The rest of a breadth matrix** is release-only too: PR runs keep one

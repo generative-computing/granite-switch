@@ -39,16 +39,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tests.integration._conversation_prefix_cache_worker import (
+    DEFAULT_PORT,
     _generated_ids,
+    _launch,
     _metrics,
     _post,
     _read_trace,
-    _supported_flags,
+    _setup,
+    _shutdown,
+    _user_text,
     _wait_ready,
 )
 
 MAX_TOKENS = 16
-DEFAULT_PORT = 8137
 # Distinct lengths, so a span can be attributed to one conversation rather than the
 # other even when both are mid-flight. Prose that differs from the first token also
 # keeps their block hashes disjoint, so neither primes the other's cache.
@@ -60,87 +63,6 @@ FILLERS = {
     "amplification, so keep them few. Partition by time so old partitions "
     "compact independently and vacuum does not walk the whole table. ",
 }
-
-
-# ── the trace hook: like the sibling worker's, plus per-request row spans ─────
-_SITECUSTOMIZE = r"""
-import importlib.abc, importlib.util, json, os, sys
-
-_T = os.environ.get("GS_CONC_TRACE")
-if _T:
-    _TARGET = "granite_switch.vllm.switch.multi"
-
-    def _patch(mod):
-        cls = getattr(mod, "MultiSwitch", None)
-        if cls is None or getattr(cls, "_gs_conc_patched", False):
-            return
-        orig = cls.forward
-
-        def traced(self, input_ids, adapter_token_ids, positions=None):
-            ai, modified = orig(self, input_ids=input_ids,
-                                adapter_token_ids=adapter_token_ids,
-                                positions=positions)
-            try:
-                qsl = seq_lens = None
-                try:
-                    from vllm.forward_context import get_forward_context
-                    md = getattr(get_forward_context(), "attn_metadata", None)
-                    if isinstance(md, dict) and md:
-                        md = next(iter(md.values()))
-                    q = getattr(md, "query_start_loc", None)
-                    if q is not None:
-                        qsl = [int(x) for x in q.detach().cpu().tolist()]
-                    s = getattr(md, "seq_lens", None)
-                    if s is not None:
-                        try:
-                            seq_lens = [int(x) for x in s.detach().cpu().tolist()]
-                        except AttributeError:
-                            seq_lens = [int(x) for x in s]
-                except Exception:
-                    pass
-                rec = {
-                    "tag": os.environ.get("GS_CONC_TAG", ""),
-                    "input_ids": [int(x) for x in input_ids.detach().cpu().tolist()],
-                    "positions": (None if positions is None else
-                                  [int(x) for x in positions.detach().cpu().tolist()]),
-                    "adapter_indices": [int(x) for x in ai.detach().cpu().tolist()],
-                    "query_start_loc": qsl,
-                    "seq_lens": seq_lens,
-                }
-                with open(_T, "a") as f:
-                    f.write(json.dumps(rec) + "\n")
-            except Exception as e:
-                sys.stderr.write("gs-conc trace error: %r\n" % (e,))
-            return ai, modified
-
-        cls.forward = traced
-        cls._gs_conc_patched = True
-
-    if _TARGET in sys.modules:
-        _patch(sys.modules[_TARGET])
-    else:
-        class _F(importlib.abc.MetaPathFinder):
-            def find_spec(self, name, path, target=None):
-                if name != _TARGET:
-                    return None
-                sys.meta_path.remove(self)
-                try:
-                    real = importlib.util.find_spec(name)
-                finally:
-                    sys.meta_path.insert(0, self)
-                if real is None:
-                    return None
-                re_ = real.loader.exec_module
-
-                def exec_module(mod, _r=re_):
-                    _r(mod)
-                    _patch(mod)
-
-                real.loader.exec_module = exec_module
-                return real
-
-        sys.meta_path.insert(0, _F())
-"""
 
 
 # ── the part worth unit-testing ───────────────────────────────────────────────
@@ -244,61 +166,8 @@ def decode_indices_by_seqlen(records, prompt_len, max_new):
     return sorted(out)
 
 
-# ── shared server plumbing ────────────────────────────────────────────────────
-def _launch(model_path, port, workdir, extra, max_model_len=4096):
-    from granite_switch.tutorials.vllm_server import (
-        kill_stale_vllm_processes,
-        launch_vllm,
-    )
-
-    with open(os.path.join(workdir, "sitecustomize.py"), "w") as f:
-        f.write(_SITECUSTOMIZE)
-    trace = os.path.join(workdir, "trace.jsonl")
-    log_file = os.path.join(workdir, "server.log")
-    os.environ["GS_CONC_TRACE"] = trace
-    os.environ["PYTHONPATH"] = workdir + os.pathsep + os.environ.get("PYTHONPATH", "")
-    kill_stale_vllm_processes()
-    proc = launch_vllm(
-        model=model_path,
-        port=port,
-        log_file=log_file,
-        max_num_seqs=8,
-        enforce_eager=True,
-        max_model_len=max_model_len,
-        extra_args=_supported_flags(
-            ["--enable-prefix-caching", "--return-tokens-as-token-ids", *extra]
-        ),
-    )
-    return proc, trace, log_file
-
-
-def _setup(model_path):
-    from transformers import AutoTokenizer
-
-    from granite_switch import GraniteSwitchConfig
-    from tests.integration._conversation_prefix_cache_worker import _parse_adapter_map
-
-    tok = AutoTokenizer.from_pretrained(model_path)
-    config = GraniteSwitchConfig.from_pretrained(model_path)
-    amap = _parse_adapter_map(tok.chat_template or "")
-    aloras = [n for n, (_t, tech, _i) in amap.items() if tech == "alora"]
-    ordered = list(config.adapter_token_ids or [])
-    off = 0 if len(ordered) == (config.num_adapters or 0) + 1 else 1
-
-    def expected(name):
-        return ordered.index(tok.convert_tokens_to_ids(amap[name][0])) + off
-
-    return tok, config, amap, aloras, expected
-
-
-def _user_text(base, invocation):
-    if invocation and "start_of_role" not in invocation:
-        return f"{base} {invocation}"
-    return base
-
-
 def _run_turn(port, model_path, conv, question, adapter, tag):
-    os.environ["GS_CONC_TAG"] = tag
+    os.environ["GS_CONV_TAG"] = tag
     prompt = conv.build_prompt(adapter=adapter)
     choice = _post(
         port,
@@ -332,7 +201,7 @@ def cmd_concurrent(args):
     a_name, b_name = aloras[0], aloras[1]
     a_inv, b_inv = amap[a_name][2], amap[b_name][2]
     workdir = tempfile.mkdtemp(prefix="gs_conc_")
-    proc, trace, log_file = _launch(args.model_path, args.port, workdir, [])
+    proc, trace, log_file = _launch(args.model_path, args.port, workdir, max_num_seqs=8)
     try:
         _wait_ready(args.port, proc, log_file)
         offset = os.path.getsize(trace) if os.path.exists(trace) else 0
@@ -463,6 +332,7 @@ def cmd_evict(args):
         args.port,
         workdir,
         ["--num-gpu-blocks-override", str(args.blocks)],
+        max_num_seqs=8,
         # One block short of the cache: vLLM will not start unless one
         # max_model_len request fits, and 0.32 keeps one block back.
         max_model_len=(args.blocks - 1) * 16,
@@ -529,18 +399,6 @@ def cmd_evict(args):
     Path(args.output_path).write_text(json.dumps(result))
     print("EVICT_OK")
     return 0
-
-
-def _shutdown(proc, log_file):
-    try:
-        proc.terminate()
-        proc.wait(timeout=60)
-    except Exception:
-        proc.kill()
-    if os.path.exists(log_file):
-        print(
-            "--- server log tail ---\n" + open(log_file).read()[-2500:], file=sys.stderr
-        )
 
 
 def main():
