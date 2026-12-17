@@ -4,36 +4,22 @@
 Miniaturized configs with real scaling multipliers (from GRANITE4_MINI).
 All 9 Granite 4 family models are tested: dense, hybrid, and hybrid+MoE.
 
-Split into:
-- TestGranite4FamilyWeightTransfer: HF-level CPU-only weight transfer (in-process)
-- TestZeroAdapterWeightTransfer: CPU-only weight transfer with adapters (in-process)
-- GPU test classes: run in subprocess via _granite4_mini_tests.py
+The GPU test classes run in a subprocess via _granite4_mini_tests.py.
 
-vLLM counterpart to tests/hf/test_granite4_mini.py.
+vLLM counterpart to tests/hf/test_granite4_mini.py, which also holds the CPU
+weight-transfer checks (with and without adapter infrastructure) for every
+variant. They used to be repeated here.
 """
 
-import gc
 import importlib.util
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-import torch
-from transformers.models.granitemoehybrid.configuration_granitemoehybrid import (
-    GraniteMoeHybridConfig,
-)
-from transformers.models.granitemoehybrid.modeling_granitemoehybrid import (
-    GraniteMoeHybridForCausalLM,
-)
 
-from granite_switch.config import GraniteSwitchConfig
-from granite_switch.hf import GraniteSwitchForCausalLM
 from tests.shared.granite4_equivalence import (
     GRANITE4_MINI,
-    augment_cfg_with_adapters,
-    transfer_weights,
-    transfer_weights_strict,
 )
 
 _VLLM_AVAILABLE = importlib.util.find_spec("vllm") is not None
@@ -41,75 +27,12 @@ _VLLM_AVAILABLE = importlib.util.find_spec("vllm") is not None
 _MODEL_NAMES = sorted(GRANITE4_MINI.keys())
 
 # The vLLM equivalence classes cost minutes per variant, so PR runs keep one
-# representative and the release tier runs the rest. The CPU weight-transfer
-# classes stay on every variant: they take seconds.
+# representative and the release tier runs the rest.
 _PR_MODEL = "4.0-micro"
 _GPU_MODEL_PARAMS = [
     pytest.param(name, marks=() if name == _PR_MODEL else pytest.mark.release)
     for name in _MODEL_NAMES
 ]
-
-
-# ── Weight transfer tests (HF-level, no vLLM) ────────────────────
-
-
-class TestGranite4FamilyWeightTransfer:
-    """HF-level weight transfer: all switch params populated from upstream.
-
-    CPU-only — no vLLM or CUDA required.
-    """
-
-    @pytest.mark.parametrize("model_name", _MODEL_NAMES)
-    def test_weight_transfer(self, model_name):
-        cfg = GRANITE4_MINI[model_name]
-
-        torch.manual_seed(0)
-        upstream = GraniteMoeHybridForCausalLM(GraniteMoeHybridConfig(**cfg)).eval()
-
-        switch = GraniteSwitchForCausalLM(
-            GraniteSwitchConfig(**cfg, num_adapters=0)
-        ).eval()
-
-        transfer_weights_strict(upstream.state_dict(), switch.state_dict())
-
-        del upstream, switch
-        gc.collect()
-
-
-class TestZeroAdapterWeightTransfer:
-    """HF-level weight transfer with adapter infrastructure.
-
-    CPU-only — no vLLM or CUDA required.
-    """
-
-    @pytest.mark.parametrize("model_name", _MODEL_NAMES)
-    def test_weight_transfer(self, model_name):
-        cfg = GRANITE4_MINI[model_name]
-
-        torch.manual_seed(0)
-        upstream = GraniteMoeHybridForCausalLM(GraniteMoeHybridConfig(**cfg)).eval()
-
-        switch_cfg_dict = augment_cfg_with_adapters(cfg)
-        switch = GraniteSwitchForCausalLM(GraniteSwitchConfig(**switch_cfg_dict)).eval()
-
-        unloaded = transfer_weights(upstream.state_dict(), switch.state_dict())
-
-        for name in unloaded:
-            assert any(
-                k in name
-                for k in (
-                    "lora_A",
-                    "lora_B",
-                    "switch",
-                    "adapter_token_ids",
-                    "control_to_substitute_lut",
-                )
-            ), f"Unexpected unloaded parameter: {name}"
-
-        assert len(unloaded) > 0, "Expected LoRA/switch params to be unloaded"
-
-        del upstream, switch
-        gc.collect()
 
 
 # ── GPU tests (subprocess) ────────────────────────────────────────

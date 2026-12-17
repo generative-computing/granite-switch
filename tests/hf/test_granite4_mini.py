@@ -61,7 +61,7 @@ class TestGranite4FamilyEquivalence:
 
     def test_weight_transfer(self, model_pair):
         """All switch parameters populated from upstream weights."""
-        name, upstream, switch = model_pair
+        _name, upstream, _switch = model_pair
         assert upstream is not None
 
     def test_logits_short(self, model_pair):
@@ -191,6 +191,7 @@ def _make_zero_adapter_pair(cfg_dict):
                 "control_to_substitute_lut",
             )
         ), f"Unexpected unloaded parameter: {name}"
+    assert unloaded, "Expected LoRA/switch params to be unloaded"
 
     # Zero all LoRA weights defensively
     zero_lora_weights(switch)

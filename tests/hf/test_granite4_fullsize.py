@@ -77,26 +77,13 @@ class TestGranite4FullSize:
     """Full-size equivalence: GraniteSwitch sans LoRA == upstream GraniteMoeHybrid."""
 
     @pytest.mark.parametrize("model_name", _MODEL_NAMES)
-    def test_weight_transfer(self, model_name):
-        """All switch parameters can be populated from upstream weights."""
-        cfg = GRANITE4_FULLSIZE[model_name]
-
-        torch.manual_seed(0)
-        upstream = GraniteMoeHybridForCausalLM(GraniteMoeHybridConfig(**cfg)).eval()
-        upstream_sd = upstream.state_dict()
-        del upstream
-        gc.collect()
-
-        switch = GraniteSwitchForCausalLM(
-            GraniteSwitchConfig(**cfg, num_adapters=0)
-        ).eval()
-        transfer_weights_strict(upstream_sd, switch.state_dict())
-        del switch, upstream_sd
-        gc.collect()
-
-    @pytest.mark.parametrize("model_name", _MODEL_NAMES)
     def test_logits_match(self, model_name):
-        """Logits match on short sequence at full model dimensions."""
+        """Logits match on short sequence at full model dimensions.
+
+        The weight transfer is strict (``transfer_weights_strict``), so this also
+        fails if any switch parameter is left unpopulated. It used to be a separate
+        test that built both full-size models a second time, for the same check.
+        """
         cfg = GRANITE4_FULLSIZE[model_name]
         layer_types = cfg.get("layer_types", [])
 
