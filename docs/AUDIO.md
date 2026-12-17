@@ -195,6 +195,40 @@ editing that file directly — no re-compose and no patched package:
   "asr_generate_kwargs": {"language": "de", "task": "transcribe"} }
 ```
 
+### No-speech markers
+
+Some ASR models emit a marker instead of text for silence or non-speech, e.g.
+`<|nospeech|>` or `<|nocaptions|>`. Left alone, that marker is spliced into the prompt as
+if the user had said it. `asr_no_speech_markers` lists the exact strings to drop:
+every occurrence is removed from each transcribed window (before long-audio
+windows are merged), wherever it appears. A run of markers, with the spaces around
+it, becomes a single space, and the transcript is trimmed; other spacing is not
+touched. A clip that was only markers becomes an empty transcript. Any other tag
+(timings, emotions, language tags) is kept.
+
+The default is `["<|nospeech|>"]`, which the default ASR model's multilingual
+release outputs. It also applies to checkpoints whose `config.json` has no
+`asr_no_speech_markers`, including ones composed before this setting existed. A
+marker the model never outputs removes nothing, so the default is harmless for
+other models, but a marker that is also ordinary text (say `speech`) would delete
+real words: use the model's exact tag.
+
+To use other markers, pass them at compose time. They replace the default; repeat
+the flag for several, and quote the value, since `<` and `|` are shell operators:
+
+```bash
+python -m granite_switch.composer.compose_granite_switch \
+  --adapters ... --enable-audio \
+  --asr-no-speech-marker "<|nocaptions|>" --asr-no-speech-marker "<|nospeech|>"
+```
+
+`--asr-no-speech-marker ""` removes nothing. In an existing checkpoint, edit
+`config.json` instead (`[]` removes nothing):
+
+```json
+{ "asr_no_speech_markers": ["<|nocaptions|>", "<|nospeech|>"] }
+```
+
 ### Long audio & multiple clips
 
 The transcript is spliced into the prompt as ordinary text tokens — it is **not**
@@ -432,14 +466,15 @@ control-LUT sizing are all independent of how many adapters are present.
 ## Tests
 
 Everything on the audio path carries the `audio` marker, so the whole tier selects
-in one command regardless of where the tests live:
+in one command regardless of where the tests live. A `-m` replaces the
+`not deep and not release` in `addopts`, so each command adds those exclusions back:
 
 ```bash
 # All audio tests (13 of them need a GPU and a real checkpoint)
-pytest -m audio -v -s --tb=short
+pytest -m "audio and not deep and not release" -v -s --tb=short
 
 # CPU tier only — runs in a few seconds
-pytest -m "audio and not gpu" -v -s --tb=short
+pytest -m "audio and not gpu and not deep and not release" -v -s --tb=short
 ```
 
 - `tests/unit/test_asr.py` — CPU unit tests for the ASR backend (audio coercion,

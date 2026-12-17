@@ -24,6 +24,16 @@ granite-switch/
 │       ├── token_exchange.py            # Control-token -> substitute-id LUT (shared by both backends)
 │       ├── decision_spec.py             # io.yaml `decision:` block: validate, render, activation probe
 │       │
+│       ├── shadow_streams/              # Shadow Stream API: what each shadow stream runs (an adapter or a head)
+│       │   ├── __init__.py              # HeadType, register_head_type, shadow_stream_specs
+│       │   ├── spec.py                  # Shadow stream entries: parsing, refusals
+│       │   ├── legacy.py                # Checkpoints without shadow stream entries: their probe fields
+│       │   ├── registry.py              # HeadType contract + `granite_switch.shadow_streams` entry points
+│       │   ├── routing.py               # Load-time tables: bank rows, LoRA rows, markers, read layers
+│       │   ├── outputs.py               # Output modes (select, merge) applied to the logits
+│       │   ├── split.py                 # Split the switch's per-token index into LoRA and head indices
+│       │   └── types/probe/             # Built-in probe type + its HF and vLLM modules
+│       │
 │       ├── composer/                    # Compose system (requires [compose] extra)
 │       │   ├── __init__.py
 │       │   ├── adapter_discovery.py     # Adapter discovery and resolution
@@ -150,7 +160,8 @@ from granite_switch.composer import GraniteSwitchComposer
 **All `.md` documentation files MUST go in a `docs/` directory:**
 
 - **Root-level docs (`docs/`)**: Cross-implementation documentation, guides, and architecture docs
-- **Exceptions**: Only `CLAUDE.md` and `README.md` may be at the repository root
+- **Exceptions**: Only `CLAUDE.md`, `README.md`, `CHANGELOG.md` and `CONTRIBUTING.md` may be at the repository root
+- **Changelog**: the root `CHANGELOG.md` is the project's only changelog; add release notes there, never in a new file under `docs/`
 
 ### Test Files (Python)
 
@@ -228,6 +239,12 @@ pytest tests/integration/ -v -s --tb=short -x
 
 # Run a specific test pattern when debugging
 pytest tests/ -k "pattern" -v -s --tb=short -x
+
+# Select by marker: -m replaces addopts, so keep the exclusions (see gotcha 5a)
+pytest tests/ -m "audio and not deep and not release" -v -s --tb=short -x
+
+# The release tier (real models from the Hub) only; same filter as /gpu-test-release
+pytest tests/ -m "release and not deep" -v -s --tb=short -x
 ```
 
 ### vLLM Deployment
@@ -387,6 +404,26 @@ directly.  All model construction must go through `GraniteSwitchComposer` so tha
 compose pipeline itself is what's being tested.  If the composer can't handle a use case
 (e.g., zero-adapter skinning), extend the composer — don't work around it in tests.
 
+### 5a. Tests Get Models From `model_sources`: Fake on PRs, Real in Release
+
+PR runs download no real model (bar a few older tests, below). A test that needs a base or an adapter library takes
+it from `tests/shared/model_sources.py` (`base_model`, `adapter_library`,
+`lora_adapter_dir`) and parametrizes over `model_sources.sources()`, never naming a
+Hub id: the `[fake]` case runs on every PR, the `[real]` case carries the `release`
+marker and runs only in `/gpu-test-release`. Resolve the source inside the test or
+fixture, never at import time; fail rather than skip when a model doesn't load. Pick
+the fake's `preset` by what you assert: the default `REALISTIC` keeps exact
+tolerances but adapters barely move its output, `LIVE_LAYERS` makes every adapter and
+sublayer matter. Don't assert text quality or real token counts on a fake (its
+tokenizer is byte-level). A `-m` on the command line **replaces** `addopts`'s
+`-m "not deep and not release"`, so any hand-written `-m` must add
+`and not deep and not release` back, or the run silently includes the whole release
+tier. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md#tests-that-need-a-model), the
+design in [docs/CICD.md](docs/CICD.md#release-test-tier). Older tests
+that predate this, listed in CONTRIBUTING.md, are not templates: don't copy the
+real-tokenizer fetches in `test_head_manifest_compose.py` and
+`test_chat_template.py::TestShadowResidualHistoryAdaptersTokenIds`.
+
 ### 6. HF Attention Backends and Causal Masking
 
 The eager backend does NOT handle `attention_mask=None` as causal — it treats `None` as no mask
@@ -478,6 +515,7 @@ This repo uses [pre-commit](https://pre-commit.com/) (ruff, hygiene hooks, SPDX-
 - `docs/GIT_WORKFLOW.md` - Git branching strategy and commit guidelines
 - `docs/SUPPORTED_MODELS.md` - Model compatibility
 - `docs/SR_ARCHITECTURE.md` - Shadow Residual dual-stream architecture
+- `docs/SHADOW_STREAM_API.md` - Shadow stream entries, head shadow streams (probes, plugins), writing a head type
 - `docs/MULTISWITCH_EXPLAINED.md` - MultiSwitch coded-memory routing engine and its limits
 - `docs/AUDIO.md` - Audio input (ASR cascade)
 - `docs/DECISION_ADAPTERS.md` - Decision adapters on vLLM's (>=0.32) `/v1/systemone` (io.yaml `decision:` block, compose, stamp)

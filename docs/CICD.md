@@ -40,6 +40,7 @@ pre-commit install --hook-type prepare-commit-msg   # auto-adds your DCO sign-of
 | `add-signoff` | Appends `Signed-off-by:` at the `prepare-commit-msg` stage | Yes (adds the trailer for you) |
 | `check-dco` | Validates commit message has `Signed-off-by: Name <email>` | No — blocks commit |
 | `validate-links` | Checks broken local links, stale labels, and broken first-party imports in `.ipynb`/`.md`/`.py` | No — blocks commit |
+| `check-liquid-syntax` | Rejects Liquid tag and expression delimiters (brace-percent, double brace) in `docs/` pages, which the GitHub Pages build renders with Liquid; see [`pages-build.yaml`](#pages-buildyaml--github-pages-build) | No — blocks commit |
 | `nbstripout` | Strips output cells from Jupyter notebooks | Yes |
 | `uv-lock` | Regenerates `uv.lock` when out of sync with `pyproject.toml` | Yes (regenerates, then blocks until staged) |
 
@@ -72,14 +73,14 @@ pre-commit run check-headers --all-files
 
 ## On Every PR: GitHub Actions
 
-Two workflows run automatically when a PR is opened against `main` or a commit is pushed.
+Three workflows run automatically when a PR is opened against `main` or a commit is pushed; `pages-build.yaml` only when the PR touches `docs/`.
 
 ### `ci.yaml` — Pre-commit + CPU tests + coverage
 
 **Trigger:** Pull request or push to `main`
 
 **Jobs:**
-1. `pre-commit` — runs `uvx pre-commit run --all-files`, executing the **exact same hooks** as the local pre-commit stage, pinned to the same versions in `.pre-commit-config.yaml`. This is the single source of truth: CI and local pre-commit can never drift, and any hook added or bumped in the config applies in CI automatically with no workflow edits. It covers ruff-format + ruff, `check-toml` / `check-yaml`, `validate-links` (broken local links / stale labels / broken first-party imports), `check-headers` (SPDX), the hygiene hooks (`end-of-file-fixer`, `trailing-whitespace`, `mixed-line-ending`, `check-merge-conflict`, `check-added-large-files`, `check-case-conflict`), `nbstripout`, and `uv-lock`. All are **blocking**: the tree is clean (see [Ruff rollout](#ruff-rollout-format-first-then-enforce)), so any new violation fails the build. Auto-fixing hooks (ruff, `end-of-file-fixer`, `check-headers`, `uv-lock`) modify files when something is wrong; pre-commit then reports failure and prints the diff (`--show-diff-on-failure`), telling the contributor to run pre-commit locally and re-commit. The DCO hooks (`add-signoff`, `check-dco`) run at the `prepare-commit-msg` / `commit-msg` stages, which `pre-commit run --all-files` does **not** execute — they are covered by `dco.yaml` instead. Hook environments are cached (`~/.cache/pre-commit`, keyed on the config file) so they don't reinstall every run.
+1. `pre-commit` — runs `uvx pre-commit run --all-files`, executing the **exact same hooks** as the local pre-commit stage, pinned to the same versions in `.pre-commit-config.yaml`. This is the single source of truth: CI and local pre-commit can never drift, and any hook added or bumped in the config applies in CI automatically with no workflow edits. It covers ruff-format + ruff, `check-toml` / `check-yaml`, `validate-links` (broken local links / stale labels / broken first-party imports), `check-liquid-syntax` (Liquid delimiters in `docs/` pages), `check-headers` (SPDX), the hygiene hooks (`end-of-file-fixer`, `trailing-whitespace`, `mixed-line-ending`, `check-merge-conflict`, `check-added-large-files`, `check-case-conflict`), `nbstripout`, and `uv-lock`. All are **blocking**: the tree is clean (see [Ruff rollout](#ruff-rollout-format-first-then-enforce)), so any new violation fails the build. Auto-fixing hooks (ruff, `end-of-file-fixer`, `check-headers`, `uv-lock`) modify files when something is wrong; pre-commit then reports failure and prints the diff (`--show-diff-on-failure`), telling the contributor to run pre-commit locally and re-commit. The DCO hooks (`add-signoff`, `check-dco`) run at the `prepare-commit-msg` / `commit-msg` stages, which `pre-commit run --all-files` does **not** execute — they are covered by `dco.yaml` instead. Hook environments are cached (`~/.cache/pre-commit`, keyed on the config file) so they don't reinstall every run.
 2. `test-cpu` (needs `pre-commit`) — runs `tests/unit/` on Python 3.11 and 3.12 in parallel, filtered with `-m "not requires_model and not gpu and not slow and not deep and not release"`. This is the **CI-safe set**: within `tests/unit/`, tests that download/compose real models (`requires_model`), need CUDA (`gpu`), hit the network or run long (`slow`), or are the expensive code-theory suite (`deep`) are still **excluded** by the marker filter. `tests/composer/` and `tests/hf/` are **not run in CI at all**: even filtered, they are heavy enough to exhaust the GitHub Actions CPU-minutes quota and get killed mid-run. All coverage beyond the unit suite — composer, HF, vLLM, and integration — runs on the GPU cluster instead (see [Manual: GPU Tests](#manual-gpu-tests))
 
 Coverage is uploaded to [Codecov](https://codecov.io) after each test run (see [Coverage](#coverage) below).
@@ -114,6 +115,19 @@ exactly as it does locally.
 
 Checks that every non-merge commit in the PR has a `Signed-off-by:` line. Skips merge commits automatically.
 
+### `pages-build.yaml` — GitHub Pages build
+
+**Trigger:** Pull request to `main` that changes `docs/`
+
+The site at https://generative-computing.github.io/granite-switch/ is published from `docs/` on `main` by GitHub's own "pages build and deployment" run, so a page that breaks the build is only noticed after merge. This job runs the same builder (`actions/jekyll-build-pages`, the `github-pages` gem) on the PR without deploying, and fails the PR on any error Jekyll raises.
+
+Jekyll runs every Markdown page through Liquid, including fenced code, so Jinja quoted from a chat template is the usual cause:
+
+- an unknown Liquid tag, such as Jinja's `set` written with its brace-percent delimiters, **fails the build**, which this job catches;
+- a double-brace expression **renders silently as empty text** and the build passes, which only the `check-liquid-syntax` pre-commit hook catches.
+
+Quote Jinja without its delimiters, or wrap the passage in Liquid's `raw` / `endraw` tags (these show literally on github.com, so rewording is usually better).
+
 ---
 
 ## Manual: GPU Tests
@@ -143,14 +157,41 @@ make test-hf         # hf only
 
 ---
 
+## Manual: Adapter Benchmark
+
+The adapter benchmark measures a commit's embedded adapters: each adapter's gain
+ratio (how much of the adapter's gain over the base model granite-switch keeps) and
+its speedups. It runs from `adapter-benchmark.yaml` on the same self-hosted `gpu`
+runner as the GPU tests, one job per vLLM leg (the `dev` and `dev-latest`
+dependency groups). The benchmark itself lives in the runner's image; this
+repository carries only its workflow files.
+
+**Trigger:** a `/benchmark` comment on a pull request (`benchmark-command.yaml`,
+Maintain or Admin role only), or `workflow_dispatch`. Both run the workflow from the
+default branch, so a pull request cannot change how it is measured.
+`/benchmark --leg vllmNN` runs one leg, and `--limit N` runs a smoke of N rows per
+eval set, which is never recorded.
+
+**Output:** per leg, a commit status and a PR comment with the outcome, and the
+regression report with a commit status of its own. Like the run's log, both carry
+relative values only (gain ratios and speedups), never raw scores.
+
+The three files (`adapter-benchmark.yaml`, `benchmark-command.yaml`,
+`.github/scripts/benchmark_command.sh`) are copied from the GPU runner's repository,
+as the GPU test workflow is: edit them there.
+
+---
+
 ## Coverage
 
 CI runs tests with `pytest-cov` and uploads `coverage.xml` to [Codecov](https://codecov.io). Codecov posts a per-PR diff comment showing which lines added in the PR are covered.
 
 **Coverage is scoped** in `pyproject.toml` under `[tool.coverage.run]`: `source = ["granite_switch"]`
-with the `hf`, `vllm`, `composer`, and `tutorials` subpackages **omitted**. Those need a GPU, real
+with the `hf`, `vllm`, `composer`, and `tutorials` subpackages **omitted**, and the probe head
+type's vLLM module (`shadow_streams/types/probe/vllm_head.py`), whose forward needs CUDA. Those need a GPU, real
 model checkpoints, or dependencies CI doesn't install, and are covered on the GPU cluster instead
-(see [Manual: GPU Tests](#manual-gpu-tests)). Without the omit list the CI number would be diluted
+(see [Manual: GPU Tests](#manual-gpu-tests)). The rest of `shadow_streams/` is backend-free and tested
+in `tests/unit/`. Without the omit list the CI number would be diluted
 to ~1% by thousands of lines the unit suite can never reach; with it, the reported percentage
 reflects only the code the unit suite is actually responsible for.
 
@@ -198,10 +239,14 @@ While in pre-1.0, increment `MINOR` for new features and `PATCH` for bug fixes. 
 
 ### Release test tier
 
-**PR runs download no real model.** Every test that needs a Granite base or an
+**PR runs download no real model** (with the few older exceptions below). A test that needs a Granite base or an
 adapter library runs twice: once on a fake on every PR run, and once on the real
-model in the release tier, marked `release`. Release tests are excluded from every
-other scope (`addopts` and each `-m` filter carry `not release`) and run with the
+model in the release tier, marked `release`. (A few older tests predate this scheme: `tests/composer/test_head_manifest_compose.py` and
+`TestShadowResidualHistoryAdaptersTokenIds` in `tests/composer/test_chat_template.py`
+fetch the real Granite tokenizers without a `release` marker. See
+[CONTRIBUTING.md](../CONTRIBUTING.md#tests-that-need-a-model).) Release tests are excluded from every other scope (`addopts`
+and each `-m` filter carry `not release`, because a `-m` on the command line
+replaces `addopts` instead of adding to it) and run with the
 `release` GPU suite (`/gpu-test-release`), on a 2-GPU pod like `multi`: the
 real-model TP=2 cases in `tests/vllm/test_tp_integration.py` skip below 2 GPUs,
 and `multi` excludes them as release tests, so no other suite would run them.
@@ -219,7 +264,9 @@ the fakes. What the fakes leave out is weights and the BPE vocabulary: ordinary
 words tokenize to one token per byte.
 
 **Writing a test that needs a model:** take it from `tests/shared/model_sources.py`
-rather than naming a Hub id, and parametrize over `model_sources.sources()`:
+rather than naming a Hub id, and parametrize over `model_sources.sources()`. The
+rules (which weight preset to use, what a fake can't assert, how to add a base) are
+in [CONTRIBUTING.md](../CONTRIBUTING.md#tests-that-need-a-model).
 
 ```python
 @pytest.mark.parametrize("source", model_sources.sources())

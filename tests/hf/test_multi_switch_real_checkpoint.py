@@ -31,7 +31,7 @@ token, and that changes the routing shape:
     routing:   0    0      0      0     0     1   1    1      base, then adapter
 
 Heavy: marked slow / requires_model / gpu / release, so it runs only under
-``pytest -m release`` (composing downloads the base model + adapters).
+``pytest -m "release and not deep"`` (composing downloads the base model + adapters).
 """
 
 import gc

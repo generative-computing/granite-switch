@@ -5,7 +5,7 @@ A "probe" slot is the probe-head analog of a LoRA adapter: it shares
 the same control-token / adapter-index machinery, but instead of LoRA weights it
 carries a small linear head (``weight [n_labels, hidden]`` + ``bias [n_labels]``)
 that emits a per-request verdict. Each probe slot may declare a DIFFERENT
-number of labels; the head bank is padded to ``max_probe_labels`` (like the
+number of labels; the head bank is padded to the widest shadow stream (like the
 LoRA bank pads ranks to ``max_lora_rank``), so a slot's trained head lands in the
 top ``n_labels`` rows of its bank row and the pad rows stay zero. The compose
 pipeline builds the ``SwitchedProbeHead`` from config and transfers the
@@ -41,7 +41,7 @@ import torch
 
 import granite_switch.hf  # noqa: F401 — registers AutoModel/AutoConfig
 from granite_switch.composer.compose_utils import GraniteSwitchComposer
-from granite_switch.composer.weight_transfer import PROBE_HEAD_FILE
+from granite_switch.shadow_streams.types.probe import PROBE_HEAD_FILE
 from tests.shared import model_sources
 
 BASE_NAME = "granite-4.0-micro"
@@ -261,7 +261,7 @@ def test_mixed_lora_and_probe_preserves_slot_numbering(source, tmp_path):
     emitted = int(out.logits[0, -1].argmax().item())
     assert emitted == label_ids[winner]
     assert model.model._last_lora_indices[0, -1].item() == 0
-    assert model.model._last_probe_indices[0, -1].item() == 2
+    assert model.model._last_head_indices[0, -1].item() == 2
 
     # The LoRA slot is selected on its own and leaves the LM logits intact.
     lora_ids = torch.cat(
@@ -270,7 +270,7 @@ def test_mixed_lora_and_probe_preserves_slot_numbering(source, tmp_path):
     with torch.no_grad():
         out = model(input_ids=lora_ids, use_cache=False)
     assert model.model._last_lora_indices[0, -1].item() == 1
-    assert model.model._last_probe_verdict is None
+    assert model.model._last_head_scores is None
     assert torch.isfinite(out.logits[0, -1]).all()
 
 
@@ -402,7 +402,7 @@ def test_probe_drops_generation_prompt(base, source):
     tokenizer = _tokenizer(source, base)
     discovered = [(None, "safety", "probe", None)]
     add_control_tokens(tokenizer, discovered)
-    configure_chat_template(tokenizer, discovered)
+    configure_chat_template(tokenizer, discovered, head_names={"safety"})
     messages = [{"role": "user", "content": "Is this text safe?"}]
 
     def render(gen, **kwargs):
@@ -437,7 +437,7 @@ def test_probe_marker_is_last_token(base, source):
     tokenizer = _tokenizer(source, base)
     discovered = [(None, "safety", "probe", None)]
     (control_id,), _ = add_control_tokens(tokenizer, discovered)
-    configure_chat_template(tokenizer, discovered)
+    configure_chat_template(tokenizer, discovered, head_names={"safety"})
     messages = [
         {"role": "user", "content": "Is this text safe?"},
         {"role": "assistant", "content": "It looks fine."},
@@ -474,7 +474,7 @@ def test_probe_substitute_is_the_bases_role_open_marker(base, role_open, source)
     tokenizer = _tokenizer(source, base)
     discovered = [(None, "safety", "probe", None)]
     _, _, substitutes = build_control_token_lists(
-        tokenizer, discovered, base_reset=False
+        tokenizer, discovered, base_reset=False, head_names={"safety"}
     )
 
     assert substitutes == [tokenizer.convert_tokens_to_ids(role_open)]

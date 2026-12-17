@@ -171,6 +171,100 @@ class TestChunkedTranscribe:
         assert out == "seg80000"
 
 
+class TestNoSpeechMarkers:
+    """Configured no-speech markers are removed per window, everything else kept."""
+
+    def _transcriber(self, texts, markers=("<|nospeech|>",)):
+        t = asr.ASRTranscriber(model_id="x", device="cpu", no_speech_markers=markers)
+        outputs = iter(texts)
+        t._pipeline = lambda inp, **k: {"text": next(outputs)}
+        return t
+
+    def _one(self, text, markers=("<|nospeech|>",)):
+        t = self._transcriber([text], markers)
+        return t.transcribe(np.zeros(1600, dtype=np.float32), sampling_rate=16000)
+
+    def test_marker_alone_becomes_empty(self):
+        assert self._one("  <|nospeech|>  ") == ""
+
+    def test_repeated_marker_becomes_empty(self):
+        assert self._one("<|nospeech|><|nospeech|> <|nospeech|>") == ""
+
+    def test_marker_next_to_speech_is_removed(self):
+        assert self._one("hello <|nospeech|>") == "hello"
+        assert self._one("<|nospeech|>hello") == "hello"
+
+    def test_marker_mid_sentence_is_removed(self):
+        assert self._one("hello <|nospeech|> world") == "hello world"
+
+    def test_multiple_markers(self):
+        out = self._one(
+            "<|nocaptions|> hi <|nospeech|>", markers=("<|nospeech|>", "<|nocaptions|>")
+        )
+        assert out == "hi"
+
+    def test_marker_containing_another_is_removed_whole(self):
+        # Removing "speech" first would leave "<|no |>"; longest goes first.
+        for markers in (("speech", "<|nospeech|>"), ("<|nospeech|>", "speech")):
+            assert self._one("a <|nospeech|> b speech c", markers=markers) == "a b c"
+
+    def test_self_chunks_keeps_other_spacing(self):
+        # The windowed path flattens spacing in merge_transcripts anyway; on the
+        # self_chunks path only the spacing around a removed marker changes.
+        def run(text):
+            t = self._transcriber([text])
+            audio = np.zeros(1600, dtype=np.float32)
+            return t.transcribe(audio, sampling_rate=16000, self_chunks=True)
+
+        assert run("one\ntwo <|nospeech|>\tthree\n\nfour") == "one\ntwo three\n\nfour"
+        assert run("one\n\ttwo") == "one\n\ttwo"
+
+    def test_other_tags_are_kept(self):
+        # Only the configured markers go: timing/emotion/language tags survive.
+        assert self._one("<|en|> hi <|0.50|> <|nospeech|>") == "<|en|> hi <|0.50|>"
+
+    def test_empty_markers_leave_text_untouched(self):
+        assert self._one(" hi <|nospeech|> ", markers=[]) == "hi <|nospeech|>"
+
+    def test_none_means_default_marker(self):
+        # The #165 repro through the exported API, with no markers passed.
+        t = asr.ASRTranscriber(model_id="x", device="cpu")
+        assert t.no_speech_markers == ("<|nospeech|>",)
+        t._pipeline = lambda inp, **k: {"text": "<|nospeech|>"}
+        assert t.transcribe(np.zeros(1600, dtype=np.float32), sampling_rate=16000) == ""
+
+    @pytest.mark.parametrize("bad", ["<|nospeech|>", [""], ["ok", 3], {"a": 1}, 5])
+    def test_invalid_markers_raise(self, bad):
+        # Same rule as the config: a bare string would split into characters,
+        # an empty marker would match between every two characters.
+        with pytest.raises(ValueError, match="asr_no_speech_markers"):
+            asr.ASRTranscriber(model_id="x", device="cpu", no_speech_markers=bad)
+        with pytest.raises(ValueError, match="asr_no_speech_markers"):
+            asr.get_transcriber("x", "cpu", no_speech_markers=bad)
+
+    def test_self_chunks_path(self):
+        t = self._transcriber(["hi <|nospeech|>"])
+        out = t.transcribe(
+            np.zeros(70 * 16000, dtype=np.float32),
+            sampling_rate=16000,
+            self_chunks=True,
+        )
+        assert out == "hi"
+
+    def test_removed_per_window_before_merge(self):
+        # 70s, 30s window, 5s overlap -> 3 windows. The all-silence middle window
+        # contributes nothing, and a marker inside a window never reaches merge.
+        t = self._transcriber(["hello there", "<|nospeech|>", "<|nospeech|> and then"])
+        out = t.transcribe(
+            np.zeros(70 * 16000, dtype=np.float32),
+            sampling_rate=16000,
+            self_chunks=False,
+            chunk_length_s=30.0,
+            chunk_overlap_s=5.0,
+        )
+        assert out == "hello there and then"
+
+
 class TestUnsupportedArchitectureError:
     """A transformers too old for the default model must say so actionably."""
 
@@ -427,6 +521,16 @@ class TestTranscriberCache:
         c = asr.get_transcriber("pk", "cpu", pipeline_kwargs={"chunk_length_s": 15})
         assert a is not b
         assert a is c
+
+    def test_no_speech_markers_are_part_of_cache_key(self):
+        a = asr.get_transcriber("ns", "cpu", no_speech_markers=["<|nospeech|>"])
+        b = asr.get_transcriber("ns", "cpu", no_speech_markers=[])
+        c = asr.get_transcriber("ns", "cpu", no_speech_markers=("<|nospeech|>",))
+        d = asr.get_transcriber("ns", "cpu")  # None -> the default marker
+        assert a is not b
+        assert a is c is d
+        assert a.no_speech_markers == ("<|nospeech|>",)
+        assert b.no_speech_markers == ()
 
     def test_pipeline_kwargs_key_is_order_independent(self):
         a = asr.get_transcriber("pk2", "cpu", pipeline_kwargs={"x": 1, "y": 2})

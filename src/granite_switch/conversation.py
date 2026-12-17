@@ -47,6 +47,29 @@ LoRA turn always full-renders. This happens on its own; nothing detects "LoRA".
 Under ``PRESERVE_MIXED_HISTORY`` that full render is a re-prefill -- it drops the
 preserved control tokens for that turn.
 
+Head turns. A head shadow stream (a probe, or any registered head type) answers a
+question *about* the conversation with one token, read at its marker, the
+prompt's last token. It is not a turn *in* the conversation, so it is handled
+apart:
+
+* The head reads the history as it was served. A head turn is built like any
+  other turn, so under ``PRESERVE_MIXED_HISTORY`` it appends to the kept ids
+  and reuses the prefix cache, and earlier control tokens stay where they were
+  sent. On a LoRA or aLoRA checkpoint those adapters wrote the history's K/V,
+  and the latest one still runs over the text up to the marker, so the head
+  reads a state they shaped. On a Shadow Residual checkpoint the base model's
+  state is unchanged. ``RE_PREFILL`` renders the history as base text, for a
+  head that must read the plain base model.
+* Its verdict joins the transcript as text only. Recording it adds an assistant
+  message; the kept ids stay where they were, and the next turn's delta carries
+  the head turn's text. A marker is never kept inside a later prompt, where it
+  would route the tokens after it through the head's shadow stream.
+* :meth:`completion_payload` asks for one token for a head turn, unless the
+  caller passes ``max_tokens``.
+
+Which shadow streams are heads comes from the config (``adapter_names`` and
+``adapter_kinds``); without them, every shadow stream is treated as an adapter.
+
 Not handled here: returning routing to *base* between two adapter regions. That
 needs a base-reset control token, which this module never emits, so under this
 policy an earlier adapter carries forward until the next control token fires.
@@ -210,6 +233,13 @@ class Conversation:
         self._control_ids = set(getattr(config, "adapter_token_ids", None) or [])
         self._control_text_cache: list[str] | None = None
 
+        # Head shadow streams (see the module docstring): every shadow stream whose kind is not an
+        # adapter. A head turn is recorded as text only.
+        names = list(getattr(config, "adapter_names", None) or [])
+        kinds = list(getattr(config, "adapter_kinds", None) or [])
+        self._head_names = {n for n, k in zip(names, kinds) if k != "lora"}
+        self._pending_head = False
+
         if policy is KVHistoryPolicy.PRESERVE_MIXED_HISTORY:
             if config is None:
                 raise ValueError(
@@ -359,8 +389,13 @@ class Conversation:
         self._assert_control_budget(ids)
         self._pending = ids
         self._pending_adapter = adapter
+        self._pending_head = self.is_head(adapter)
         self._pending_template_kwargs = dict(template_kwargs)
         return PromptTokenIds(ids, self.policy)
+
+    def is_head(self, adapter):
+        """True when ``adapter`` names a head shadow stream (a probe or another head type)."""
+        return adapter is not None and adapter in self._head_names
 
     def _build_reprefill(self, adapter, **template_kwargs):
         """RE_PREFILL: reuse base-demoted ids for history, text-render the tail.
@@ -427,13 +462,17 @@ class Conversation:
 
         The correct call for both policies, and the only correct one for
         ``PRESERVE_MIXED_HISTORY``: ``prompt`` carries token ids, so the server
-        neither re-renders nor re-tokenizes.
+        neither re-renders nor re-tokenizes. A head turn asks for one token (its
+        verdict) unless ``max_tokens`` is given.
 
         Args:
             adapter: adapter name for this turn, or ``None`` for base.
             **extra: merged into the body (``max_tokens``, ``temperature``, ...).
         """
-        return {"prompt": list(self.build_prompt(adapter=adapter)), **extra}
+        body = {"prompt": list(self.build_prompt(adapter=adapter)), **extra}
+        if self.is_head(adapter):
+            body.setdefault("max_tokens", 1)
+        return body
 
     def record_answer(self, answer, adapter=None):
         """Record the assistant turn produced by the last :meth:`build_prompt`.
@@ -460,7 +499,14 @@ class Conversation:
 
         self._messages.append({"role": "assistant", "content": text})
         self._turn_adapters.append(adapter)
-        self._sent_messages = len(self._messages)
+        # A head turn under PRESERVE leaves the kept ids where they were, so its
+        # messages stay "not yet sent" and the next turn's delta carries them as
+        # text (the module docstring explains why).
+        head_kept_apart = (
+            self._pending_head and self.policy is KVHistoryPolicy.PRESERVE_MIXED_HISTORY
+        )
+        if not head_kept_apart:
+            self._sent_messages = len(self._messages)
 
         # Surface a control token the model named itself. Only answerable from
         # ids: the text arrived with the token already stripped, so re-encoding it
@@ -472,7 +518,9 @@ class Conversation:
             else [int(t) for t in answer_ids if t in self._control_ids]
         )
 
-        if self.policy is KVHistoryPolicy.PRESERVE_MIXED_HISTORY:
+        if head_kept_apart:
+            pass
+        elif self.policy is KVHistoryPolicy.PRESERVE_MIXED_HISTORY:
             # Close the turn on a special token so the next delta can be appended
             # without tokenizer merges shifting ids across the seam.
             tail = answer_ids if answer_ids is not None else self._encode(text)
@@ -485,6 +533,7 @@ class Conversation:
             self._re_base_text = self._pending_re_base_text
 
         self._pending = None
+        self._pending_head = False
         return text
 
     # ── internals ─────────────────────────────────────────────────────────────

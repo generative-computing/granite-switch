@@ -23,7 +23,7 @@ The other two tests check PRESERVE with two conversations in flight and under
 cache eviction; ``_conversation_concurrency_worker.py`` describes them. All three
 serve the HF real-checkpoint suite's ``multi-alora`` checkpoint, composed once.
 
-Markers: slow + requires_model + gpu + release (run with ``pytest -m release``).
+Markers: slow + requires_model + gpu + release (run with ``pytest -m "release and not deep"``).
 
 STATUS: green on 1x A100 (vLLM 0.19.x, granite-4.1-3b + granitelib-rag aLoRA).
 Measured there: PRESERVE recomputed 24 of 104 turn-2 positions against

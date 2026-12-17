@@ -18,6 +18,33 @@ DEFAULT_ASR_MODEL_ID = "ibm-granite/granite-speech-5.0-470m-turboctc"
 # every transcript of an unpinned checkpoint.
 DEFAULT_ASR_MODEL_REVISION = "947f59af40db9791170a0628cf0f3f4812d720f1"
 
+# What the ASR outputs for silence or non-speech, removed from transcripts
+# unless a checkpoint sets asr_no_speech_markers. The default model's
+# multilingual release outputs "<|nospeech|>" (#165); a marker a model never
+# outputs removes nothing, so the default is safe for other models too.
+DEFAULT_ASR_NO_SPEECH_MARKERS = ("<|nospeech|>",)
+
+
+def normalize_asr_no_speech_markers(markers: object) -> tuple[str, ...]:
+    """The one rule for no-speech markers, shared by the config and the ASR layer.
+
+    ``None`` means :data:`DEFAULT_ASR_NO_SPEECH_MARKERS`; ``[]`` removes nothing.
+    Anything else must be a list or tuple of non-empty strings: a bare string
+    would be split into characters, a dict would keep only its keys, and an
+    empty marker matches between every two characters.
+    """
+    if markers is None:
+        return DEFAULT_ASR_NO_SPEECH_MARKERS
+    if not isinstance(markers, (list, tuple)) or not all(
+        isinstance(m, str) and m for m in markers
+    ):
+        raise ValueError(
+            "asr_no_speech_markers must be a list of non-empty strings, "
+            f"got {markers!r}"
+        )
+    return tuple(markers)
+
+
 # Subdirectory of the checkpoint that holds bundled ASR weights (compose
 # --bundle-asr), for airgapped serving with no Hub access.
 ASR_BUNDLE_DIR = "asr"
@@ -51,17 +78,30 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
     substitution.
 
     Args:
-        num_adapters (int): Number of adapter slots available (LoRA and
-            probe). Default: 0. Index 0 always means "base / no adapter".
+        num_adapters (int): Number of shadow streams: adapters and head shadow streams.
+            Default: 0. Index 0 always means "base / no adapter".
         adapter_token_ids (List[int]): Token IDs for adapter control.
             Length: num_adapters (or num_adapters + 1 with a leading base-reset
-            token). Must be unique. adapter_token_ids[i] activates slot i+1
-            (1-indexed output), a LoRA adapter or a probe head.
+            token). Must be unique. adapter_token_ids[i] activates shadow stream i+1
+            (1-indexed output), an adapter or a head.
             Output 0 = base.
         adapter_substitute_token_ids (List[int]): Token IDs whose embeddings
             replace the control-token embeddings before the decoder runs.
             Length: num_adapters (or num_adapters + 1 with a leading base-reset
             token). Required when num_adapters > 0.
+        shadow_streams (List[dict]): One entry per shadow stream, saying what it runs:
+            ``{"type": "lora"}`` for an adapter, or a head type's entry (read
+            layer, bank row, output, settings). See
+            ``granite_switch.shadow_streams`` and docs/SHADOW_STREAM_API.md. A head type has no
+            config field of its own: its entry carries everything. None for a
+            checkpoint composed before shadow stream entries: its entries are rebuilt
+            from ``adapter_kinds`` and its legacy probe fields
+            (``granite_switch.shadow_streams.legacy``), which a checkpoint with shadow stream
+            entries also keeps, derived from its entries, for metadata
+            consumers. This does not make compact banks or custom head types
+            readable by older runtimes.
+        adapter_kinds (List[str]): Each shadow stream's type, ``"lora"`` or a head
+            type's name. Derived from ``shadow_streams`` when they are given.
 
         Switch attention parameters:
             control_token_gain (float): Attention gain for control/non-control separation. Default: 15.0.
@@ -130,6 +170,12 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
                 default CTC backend does not self-chunk, and the HF pipeline's own
                 CTC chunking mis-trims seams for it (it needs the model to publish
                 inputs_to_logits_ratio, which this checkpoint does not).
+            asr_no_speech_markers (Optional[list[str]]): Exact strings the ASR
+                model emits for silence or non-speech (e.g. ``"<|nospeech|>"``).
+                Every occurrence is removed from each transcribed window before
+                it reaches the prompt; any other tag is kept. ``[]`` removes
+                nothing. Default: None, which means
+                ``DEFAULT_ASR_NO_SPEECH_MARKERS`` (``["<|nospeech|>"]``).
 
         Shadow Residual (SR) parameters:
             dual_stream (bool): Whole-checkpoint decoder mode. ``False`` (default) =
@@ -219,13 +265,14 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         asr_chunk_length_s: float = 120.0,
         asr_chunk_overlap_s: float = 5.0,
         asr_self_chunks: bool = False,
+        asr_no_speech_markers: list[str] | None = None,
         # Shadow Residual (SR) parameters
         cross_stream_rank: int | None = None,
         dual_stream: bool = False,
-        # Probe substitution parameters
+        # Shadow streams: what each shadow stream runs (see granite_switch.shadow_streams), and each
+        # shadow stream's type
+        shadow_streams: list[dict] | None = None,
         adapter_kinds: list[str] | None = None,
-        probe_label_token_ids: list[list[int] | None] | None = None,
-        probe_read_layers: list[int | None] | None = None,
         # Decision adapters (resolved from io.yaml by the composer)
         decision_adapter: str | None = None,
         decision_specs: dict[str, dict] | None = None,
@@ -296,7 +343,7 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
                     f"one of {_allowed_lens} (num_adapters={num_adapters})."
                 )
             # Token-exchange builds the control→substitute LUT keyed by adapter token id;
-            # duplicates would silently collapse to a single slot.
+            # duplicates would silently collapse to a single shadow stream.
             if len(set(adapter_token_ids)) != len(adapter_token_ids):
                 raise ValueError(
                     f"adapter_token_ids must be unique; got {adapter_token_ids}"
@@ -370,6 +417,9 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         self.asr_chunk_length_s = asr_chunk_length_s
         self.asr_chunk_overlap_s = asr_chunk_overlap_s
         self.asr_self_chunks = asr_self_chunks
+        self.asr_no_speech_markers = list(
+            normalize_asr_no_speech_markers(asr_no_speech_markers)
+        )
 
         # Shadow Residual (SR).
         # Pre-fusion SR checkpoints carried unfused_qkv; their weight layout is
@@ -431,104 +481,51 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         self.max_lora_rank = max_lora_rank
         self.adapter_ranks = adapter_ranks
 
-        # Each adapter slot is either a LoRA adapter ("lora", the default) or
-        # a probe head ("probe"). A probe slot still uses a
-        # control token and adapter index; the switch's adapter_kind_lut routes
-        # its positions out of the LoRA stream and into the probe head.
-        _VALID_KINDS = ("lora", "probe")
-        if adapter_kinds is None:
+        # Each shadow stream's type: "lora" for a LoRA / aLoRA / Shadow Residual
+        # adapter, or a registered head type such as "probe". With ``shadow_streams``
+        # given, it is the shadow stream entry's type. A checkpoint composed before shadow stream
+        # entries carries adapter_kinds and legacy probe fields instead;
+        # granite_switch.shadow_streams.legacy checks those (and writes them for a
+        # checkpoint with shadow stream entries), so no head type is named here.
+        self.shadow_streams = shadow_streams
+        if shadow_streams is not None:
+            from .shadow_streams.spec import parse_entries
+
+            kinds_from_shadow_streams = [
+                s.type for s in parse_entries(shadow_streams, num_adapters)
+            ]
+            if (
+                adapter_kinds is not None
+                and list(adapter_kinds) != kinds_from_shadow_streams
+            ):
+                raise ValueError(
+                    f"adapter_kinds {adapter_kinds} disagree with the shadow stream entries' "
+                    f"types {kinds_from_shadow_streams}."
+                )
+            adapter_kinds = kinds_from_shadow_streams
+        elif adapter_kinds is None:
             adapter_kinds = ["lora"] * num_adapters
-        else:
-            if len(adapter_kinds) != num_adapters:
-                raise ValueError(
-                    f"adapter_kinds length ({len(adapter_kinds)}) must equal "
-                    f"num_adapters ({num_adapters})."
-                )
-            invalid = [k for k in adapter_kinds if k not in _VALID_KINDS]
-            if invalid:
-                raise ValueError(
-                    f"adapter_kinds values must be one of {_VALID_KINDS}; "
-                    f"got invalid entries {invalid}"
-                )
         self.adapter_kinds = adapter_kinds
-        # Probe metadata resolved at compose time.
-        if probe_label_token_ids is not None:
-            if len(probe_label_token_ids) != num_adapters:
-                raise ValueError(
-                    f"probe_label_token_ids length "
-                    f"({len(probe_label_token_ids)}) must equal num_adapters "
-                    f"({num_adapters}); it is indexed by adapter_index - 1, with "
-                    f"None on non-probe slots."
-                )
-            for i, (kind, ids) in enumerate(zip(adapter_kinds, probe_label_token_ids)):
-                if kind == "probe":
-                    if not ids:
-                        raise ValueError(
-                            f"probe slot {i} must declare its label token ids; "
-                            f"got {ids!r}."
-                        )
-                    if any(tid < 0 for tid in ids):
-                        raise ValueError(
-                            f"probe_label_token_ids[{i}] must all be >= 0 "
-                            f"(real token ids); got {ids}"
-                        )
-                elif ids:
-                    raise ValueError(
-                        f"non-probe slot {i} must have no label token ids; got {ids!r}."
-                    )
-        elif any(k == "probe" for k in adapter_kinds):
-            raise ValueError(
-                "adapter_kinds declares a probe slot but "
-                "probe_label_token_ids is unset. The probe exit emits its "
-                "verdict as a label word, so the per-label token ids are required. "
-                "Re-compose so config.json carries probe_label_token_ids."
-            )
-        self.probe_label_token_ids = probe_label_token_ids
 
-        # Per slot: zero-based decoder layer a probe reads (switch cache
-        # layers excluded); None reads the final post-norm hidden state.
-        if probe_read_layers is not None:
-            if len(probe_read_layers) != num_adapters:
-                raise ValueError(
-                    f"probe_read_layers length ({len(probe_read_layers)}) "
-                    f"must equal num_adapters ({num_adapters})."
-                )
-            num_decoder_layers = self.num_hidden_layers - SWITCH_CACHE_LAYERS
-            for i, (kind, layer) in enumerate(zip(adapter_kinds, probe_read_layers)):
-                if layer is None:
-                    continue
-                if kind != "probe":
-                    raise ValueError(
-                        f"non-probe slot {i} must have no read layer; got {layer!r}."
-                    )
-                # bool is an int subclass.
-                if (
-                    not isinstance(layer, int)
-                    or isinstance(layer, bool)
-                    or not 0 <= layer < num_decoder_layers
-                ):
-                    raise ValueError(
-                        f"probe_read_layers[{i}] = {layer!r} must be an int in "
-                        f"0..{num_decoder_layers - 1}; omit it for the final layer."
-                    )
-        self.probe_read_layers = probe_read_layers
+        from .shadow_streams.legacy import resolve_legacy_fields
 
-        # Derived: per-slot label counts (0 on LoRA slots) and the padded bank
-        # width the probe head is built with.
-        self.probe_num_labels_per_slot = [
-            len(ids) if ids else 0 for ids in (probe_label_token_ids or [])
-        ] or [0] * num_adapters
-        self.max_probe_labels = max(self.probe_num_labels_per_slot, default=0)
+        resolve_legacy_fields(self)
 
-        # Derived: the control-token ids that mark a probe slot. Both backends
-        # locate a verdict's read point by matching these in the original input_ids,
-        # so the id set is defined once here.
-        probe_token_offset = len(adapter_token_ids or []) - num_adapters
-        self.probe_control_token_ids = [
-            (adapter_token_ids or [])[i + probe_token_offset]
-            for i, kind in enumerate(adapter_kinds)
-            if kind == "probe" and adapter_token_ids is not None
-        ]
+        # Derived: LoRA rows. A checkpoint with shadow stream entries keeps one row per adapter
+        # shadow stream (heads take none); every older one has a row per shadow stream, and the
+        # rank of a head shadow stream's row is the placeholder compose wrote for it.
+        if shadow_streams is not None:
+            lora_shadow_streams = [
+                i for i, k in enumerate(adapter_kinds) if k == "lora"
+            ]
+        else:
+            lora_shadow_streams = list(range(num_adapters))
+        self.num_lora_rows = len(lora_shadow_streams)
+        self.lora_row_ranks = (
+            [adapter_ranks[i] for i in lora_shadow_streams]
+            if adapter_ranks is not None
+            else None
+        )
 
         # Decision adapters: the adapters /v1/systemone may read, each with the
         # prompt layout its io.yaml declares; decision_adapter is the default.
@@ -546,7 +543,9 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         if lora_target_modules is None:
             lora_target_modules = []
 
-            if self.num_adapters > 0:
+            # A checkpoint with shadow stream entries and heads only has no LoRA rows, so it gets
+            # no LoRA wrappers either: its layers are the base's plain linears.
+            if self.num_adapters > 0 and self.num_lora_rows > 0:
                 # Attention modules: the switch model is attention-only, so
                 # every layer has them.
                 lora_target_modules.extend(

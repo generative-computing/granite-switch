@@ -5,6 +5,8 @@ Covers the validators in __init__, default values, and the config
 fields that survived the legacy-hiding removal.
 """
 
+import json
+
 import pytest
 
 from granite_switch.config import GraniteSwitchConfig
@@ -112,6 +114,44 @@ class TestAudioConfig:
         assert cfg.asr_dtype is None
         assert cfg.asr_pipeline_kwargs is None
         assert cfg.asr_generate_kwargs is None
+        assert cfg.asr_no_speech_markers == ["<|nospeech|>"]
+
+    def test_no_speech_markers_round_trip(self, tmp_path):
+        cfg = GraniteSwitchConfig(
+            num_adapters=0,
+            asr_enabled=True,
+            asr_no_speech_markers=["<|nospeech|>", "<|nocaptions|>"],
+        )
+        cfg.save_pretrained(tmp_path)
+        loaded = GraniteSwitchConfig.from_pretrained(tmp_path)
+        assert loaded.asr_no_speech_markers == ["<|nospeech|>", "<|nocaptions|>"]
+
+    def test_no_speech_markers_absent_key_gets_default(self, tmp_path):
+        # A 0.1.2 checkpoint has no such key; it must get the #165 fix too.
+        GraniteSwitchConfig(num_adapters=0, asr_enabled=True).save_pretrained(tmp_path)
+        path = tmp_path / "config.json"
+        raw = json.loads(path.read_text())
+        del raw["asr_no_speech_markers"]
+        path.write_text(json.dumps(raw))
+        loaded = GraniteSwitchConfig.from_pretrained(tmp_path)
+        assert loaded.asr_no_speech_markers == ["<|nospeech|>"]
+
+    def test_empty_no_speech_markers_round_trip(self, tmp_path):
+        # [] is the opt-out and must not turn back into the default.
+        GraniteSwitchConfig(num_adapters=0, asr_no_speech_markers=[]).save_pretrained(
+            tmp_path
+        )
+        assert GraniteSwitchConfig.from_pretrained(tmp_path).asr_no_speech_markers == []
+
+    @pytest.mark.parametrize(
+        "bad", ["<|nospeech|>", [""], ["ok", 3], {"<|nospeech|>": 1}, 5]
+    )
+    def test_invalid_no_speech_markers_raise(self, bad):
+        # A bare string would be iterated per character, a dict would keep only
+        # its keys, a non-iterable would raise TypeError; an empty marker would
+        # match between every character.
+        with pytest.raises(ValueError, match="asr_no_speech_markers"):
+            GraniteSwitchConfig(num_adapters=0, asr_no_speech_markers=bad)
 
     def test_asr_dtype_round_trip(self, tmp_path):
         cfg = GraniteSwitchConfig(
@@ -277,7 +317,7 @@ class TestNoSharedMLP:
 
 
 # ════════════════════════════════════════════════════════════════════
-# N. probe_read_layers
+# N. Legacy probe fields (a checkpoint without shadow stream entries)
 # ════════════════════════════════════════════════════════════════════
 
 
@@ -309,7 +349,7 @@ class TestProbeReadLayers:
             GraniteSwitchConfig(**_probe_kwargs(probe_read_layers=[None, 2, 3]))
 
     def test_non_probe_slot_with_a_layer_raises(self):
-        with pytest.raises(ValueError, match="non-probe slot 0"):
+        with pytest.raises(ValueError, match="non-probe shadow stream 0"):
             GraniteSwitchConfig(**_probe_kwargs(probe_read_layers=[1, 2]))
 
     @pytest.mark.parametrize("layer", [-1, 4, 99, True, 1.0])
@@ -336,3 +376,26 @@ class TestProbeReadLayers:
 
     def test_dual_stream_with_final_layer_is_accepted(self):
         GraniteSwitchConfig(**_probe_kwargs(dual_stream=True, cross_stream_rank=8))
+
+
+class TestLegacyKindsAndLabels:
+    """A checkpoint without shadow stream entries: its kinds and probe labels are checked."""
+
+    @pytest.mark.parametrize(
+        "overrides, match",
+        [
+            ({"adapter_kinds": ["lora"]}, r"adapter_kinds length \(1\)"),
+            ({"adapter_kinds": ["lora", "nope"]}, "invalid entries"),
+            ({"probe_label_token_ids": None}, "probe_label_token_ids is unset"),
+            ({"probe_label_token_ids": [[100, 200]]}, "probe_label_token_ids length"),
+            (
+                {"probe_label_token_ids": [None, []]},
+                "probe shadow stream 1 must declare",
+            ),
+            ({"probe_label_token_ids": [None, [100, -1]]}, r"must all be >= 0"),
+            ({"probe_label_token_ids": [[7], [100, 200]]}, "non-probe shadow stream 0"),
+        ],
+    )
+    def test_bad_fields_raise(self, overrides, match):
+        with pytest.raises(ValueError, match=match):
+            GraniteSwitchConfig(**_probe_kwargs(**overrides))

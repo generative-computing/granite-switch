@@ -16,7 +16,7 @@ Deliberately does NOT assert transcript content: WER and adapter-routing
 correctness are separate boxes, covered by the eval harness and the MultiSwitch
 serving e2e tests. Synthetic tones keep the test asset-free.
 
-Opt in explicitly: `pytest -m "slow and requires_model and gpu"`.
+Opt in explicitly: `pytest -m "slow and gpu and not deep and not release"`.
 """
 
 import importlib.util

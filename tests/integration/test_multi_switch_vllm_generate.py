@@ -26,7 +26,7 @@ Boots vLLM IN-PROCESS (this package, unlike ``tests/vllm/``, does not keep CUDA
 out of the parent process). Reuses the checkpoint composed by the HF real-checkpoint module
 via ``GRANITE_SWITCH_E2E_DIR``, so it costs an engine boot, not a compose.
 
-Markers: slow + requires_model + gpu + release (run with ``pytest -m release``).
+Markers: slow + requires_model + gpu + release (run with ``pytest -m "release and not deep"``).
 """
 
 import gc

@@ -28,7 +28,7 @@ Two sources (tests/shared/model_sources.py): ``fake`` on every PR run, a tiny
 granite-4.0-micro and adapter library built from captured copies of the real
 ones; ``real``, the published ones, in the release tier.
 
-Opt in explicitly: `pytest -m "slow and gpu"`.
+Opt in explicitly: `pytest -m "slow and gpu and not deep and not release"`.
 """
 
 import importlib.util
