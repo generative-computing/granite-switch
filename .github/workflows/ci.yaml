@@ -120,6 +120,13 @@ jobs:
       - run: uv sync --frozen --group dev --extra hf --extra compose
 
       - name: Run hf and composer tests
+        env:
+          # The bit-exact upstream-equivalence tests (test_granitemoe_mini.py) need
+          # MKL to give the same result for the same matmul wherever its tensors
+          # sit in memory. Without this, a test that ran earlier on the same xdist
+          # worker (full-size 4.0-350m allocates and frees ~4 GB) can shift
+          # alignment and flip the last bit of a logit.
+          MKL_CBWR: COMPATIBLE
         run: |
           # test-cpu's marker filter, minus "not slow": the slow tests here are
           # compose end-to-end runs on fake models, about a minute in parallel,
