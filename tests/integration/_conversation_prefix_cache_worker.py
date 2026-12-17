@@ -20,7 +20,6 @@ Two independent measurements, because either alone can mislead:
 Prefix caching is ENABLED here -- reuse is the thing under test.
 
 Commands (JSON to stdout; diagnostics to stderr):
-  build --output-dir <dir>                       compose a multi aLoRA checkpoint
   serve --model-path <dir> --output-path <json>  run both policies, measure
 """
 
@@ -36,12 +35,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-BASE_MODEL = "ibm-granite/granite-4.1-3b"
-# granitelib-rag carries aLoRA intrinsics. PRESERVE needs the turn's control
-# token to land inside the turn being generated, which is what aLoRA placement
-# does; a LoRA adapter's token goes to position 0, inside the already-sent
-# region, and Conversation refuses that case loudly rather than mis-slicing.
-ADAPTER_REPOS = ["ibm-granite/granitelib-rag-r1.0"]
 DEFAULT_PORT = 8137
 MAX_TOKENS = 24
 
@@ -68,43 +61,6 @@ def _parse_adapter_map(chat_template):
     }
 
 
-def cmd_build(args):
-    if os.path.exists(os.path.join(args.output_dir, "config.json")):
-        print(f"warm-reuse {args.output_dir}", file=sys.stderr)
-    else:
-        os.makedirs(args.output_dir, exist_ok=True)
-        cmd = [
-            sys.executable,
-            "-m",
-            "granite_switch.composer.compose_granite_switch",
-            "--base-model",
-            BASE_MODEL,
-            *[arg for r in ADAPTER_REPOS for arg in ("--adapters", r)],
-            "--technology-filter",
-            "alora",
-            "--output",
-            args.output_dir,
-        ]
-        print("composing:", " ".join(cmd), file=sys.stderr)
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0:
-            print(r.stdout[-3000:], file=sys.stderr)
-            print("STDERR:", r.stderr[-3000:], file=sys.stderr)
-            raise RuntimeError(f"compose failed ({r.returncode})")
-
-    with open(os.path.join(args.output_dir, "config.json")) as f:
-        cfg = json.load(f)
-    assert "ms_code_m" in cfg, (
-        "expected a MultiSwitch (coded) checkpoint (ms_code_m marker)"
-    )
-    print(
-        f"num_adapters={cfg.get('num_adapters')} names={cfg.get('adapter_names')}",
-        file=sys.stderr,
-    )
-    print("BUILD_OK")
-    return 0
-
-
 # ── in-server trace: how many positions did the switch actually route? ────────
 _SITECUSTOMIZE = r"""
 import importlib.abc, importlib.util, json, os, sys
@@ -124,6 +80,25 @@ if _T:
                                 adapter_token_ids=adapter_token_ids,
                                 positions=positions)
             try:
+                # Per-request row boundaries of this flat batch, for attributing
+                # rows to requests under concurrency.
+                qsl = seq_lens = None
+                try:
+                    from vllm.forward_context import get_forward_context
+                    md = getattr(get_forward_context(), "attn_metadata", None)
+                    if isinstance(md, dict) and md:
+                        md = next(iter(md.values()))
+                    q = getattr(md, "query_start_loc", None)
+                    if q is not None:
+                        qsl = [int(x) for x in q.detach().cpu().tolist()]
+                    s = getattr(md, "seq_lens", None)
+                    if s is not None:
+                        try:
+                            seq_lens = [int(x) for x in s.detach().cpu().tolist()]
+                        except AttributeError:
+                            seq_lens = [int(x) for x in s]
+                except Exception:
+                    pass
                 rec = {
                     "tag": os.environ.get("GS_CONV_TAG", ""),
                     "input_ids": [int(x) for x in input_ids.detach().cpu().tolist()],
@@ -147,6 +122,8 @@ if _T:
                             .tolist()
                         ]
                     ),
+                    "query_start_loc": qsl,
+                    "seq_lens": seq_lens,
                 }
                 with open(_T, "a") as f:
                     f.write(json.dumps(rec) + "\n")
@@ -317,28 +294,95 @@ CASE_MARKER = {
 }
 
 
-def cmd_serve(args):
-    import tempfile
-
-    from transformers import AutoTokenizer
-
-    from granite_switch import Conversation, GraniteSwitchConfig, KVHistoryPolicy
+# ── shared server plumbing (also used by _conversation_concurrency_worker) ────
+def _launch(model_path, port, workdir, extra=(), max_num_seqs=4, max_model_len=4096):
+    """Start the API server with the trace hook installed; return (proc, trace, log)."""
     from granite_switch.tutorials.vllm_server import (
         kill_stale_vllm_processes,
         launch_vllm,
     )
 
-    port = args.port
-    workdir = tempfile.mkdtemp(prefix="gs_conv_")
     with open(os.path.join(workdir, "sitecustomize.py"), "w") as f:
         f.write(_SITECUSTOMIZE)
     trace = os.path.join(workdir, "trace.jsonl")
     log_file = os.path.join(workdir, "server.log")
+    os.environ["GS_CONV_TRACE"] = trace
+    os.environ["PYTHONPATH"] = workdir + os.pathsep + os.environ.get("PYTHONPATH", "")
+    kill_stale_vllm_processes()
+    proc = launch_vllm(
+        model=model_path,
+        port=port,
+        log_file=log_file,
+        max_num_seqs=max_num_seqs,
+        enforce_eager=True,
+        max_model_len=max_model_len,
+        # Reuse is the measurement, so it must be on. It is vLLM V1's default,
+        # but say it explicitly: a future default flip would silently zero the
+        # whole experiment.
+        extra_args=_supported_flags(
+            [
+                "--enable-prefix-caching",
+                # Makes the completions response report token ids verbatim, so the
+                # transcript can be extended with the ids the model really emitted
+                # rather than a re-encoding of its detokenized text.
+                "--return-tokens-as-token-ids",
+                *extra,
+            ]
+        ),
+    )
+    return proc, trace, log_file
 
-    tok = AutoTokenizer.from_pretrained(args.model_path)
-    config = GraniteSwitchConfig.from_pretrained(args.model_path)
+
+def _shutdown(proc, log_file):
+    try:
+        proc.terminate()
+        proc.wait(timeout=60)
+    except Exception:
+        proc.kill()
+    if os.path.exists(log_file):
+        with open(log_file) as f:
+            print("--- server log tail ---\n" + f.read()[-3000:], file=sys.stderr)
+
+
+def _setup(model_path):
+    """Tokenizer, config, adapter map, aLoRA names, and name -> expected index."""
+    from transformers import AutoTokenizer
+
+    from granite_switch import GraniteSwitchConfig
+
+    tok = AutoTokenizer.from_pretrained(model_path)
+    config = GraniteSwitchConfig.from_pretrained(model_path)
     adapter_map = _parse_adapter_map(tok.chat_template or "")
     aloras = [n for n, (_t, tech, _i) in adapter_map.items() if tech == "alora"]
+    # Adapter name -> the integer index the switch should emit for it. The engine
+    # reads adapter_token_ids[i] as expert i + offset, where offset is 0 only for
+    # the num_adapters + 1 base-reset layout (composed with --base-reset-token;
+    # the checkpoints under test here are composed without it, so offset is 1).
+    ordered_ids = list(config.adapter_token_ids or [])
+    index_offset = 0 if len(ordered_ids) == (config.num_adapters or 0) + 1 else 1
+
+    def expected_index(name):
+        token_id = tok.convert_tokens_to_ids(adapter_map[name][0])
+        return ordered_ids.index(token_id) + index_offset
+
+    return tok, config, adapter_map, aloras, expected_index
+
+
+def _user_text(base, invocation):
+    """Real aLoRA usage: the invocation text goes in the turn it activates."""
+    if invocation and "start_of_role" not in invocation:
+        return f"{base} {invocation}"
+    return base
+
+
+def cmd_serve(args):
+    import tempfile
+
+    from granite_switch import Conversation, KVHistoryPolicy
+
+    port = args.port
+    workdir = tempfile.mkdtemp(prefix="gs_conv_")
+    tok, config, adapter_map, aloras, _expected_index = _setup(args.model_path)
 
     result = {
         "num_adapters": config.num_adapters,
@@ -361,47 +405,7 @@ def cmd_serve(args):
     result["chosen"] = {"A": a_name, "B": b_name}
     control_ids = set(config.adapter_token_ids or [])
 
-    os.environ["GS_CONV_TRACE"] = trace
-    os.environ["PYTHONPATH"] = workdir + os.pathsep + os.environ.get("PYTHONPATH", "")
-
-    kill_stale_vllm_processes()
-    proc = launch_vllm(
-        model=args.model_path,
-        port=port,
-        log_file=log_file,
-        max_num_seqs=4,
-        enforce_eager=True,
-        max_model_len=4096,
-        # Reuse is the measurement, so it must be on. It is vLLM V1's default,
-        # but say it explicitly: a future default flip would silently zero the
-        # whole experiment.
-        extra_args=_supported_flags(
-            [
-                "--enable-prefix-caching",
-                # Makes the completions response report token ids verbatim, so the
-                # transcript can be extended with the ids the model really emitted
-                # rather than a re-encoding of its detokenized text.
-                "--return-tokens-as-token-ids",
-            ]
-        ),
-    )
-
-    def _user_text(base, invocation):
-        """Real aLoRA usage: the invocation text goes in the turn it activates."""
-        if invocation and "start_of_role" not in invocation:
-            return f"{base} {invocation}"
-        return base
-
-    # Adapter name -> the integer index the switch should emit for it. The engine
-    # reads adapter_token_ids[i] as expert i + offset, where offset is 0 only for
-    # the num_adapters + 1 base-reset layout (composed with --base-reset-token;
-    # the checkpoints under test here are composed without it, so offset is 1).
-    ordered_ids = list(config.adapter_token_ids or [])
-    index_offset = 0 if len(ordered_ids) == (config.num_adapters or 0) + 1 else 1
-
-    def _expected_index(name):
-        token_id = tok.convert_tokens_to_ids(adapter_map[name][0])
-        return ordered_ids.index(token_id) + index_offset
+    proc, trace, log_file = _launch(args.model_path, port, workdir)
 
     try:
         _wait_ready(port, proc, log_file)
@@ -544,14 +548,7 @@ def cmd_serve(args):
                 ln for ln in log.splitlines() if "prefix cache" in ln.lower()
             ][-6:]
     finally:
-        try:
-            proc.terminate()
-            proc.wait(timeout=60)
-        except Exception:
-            proc.kill()
-        if os.path.exists(log_file):
-            with open(log_file) as f:
-                print("--- server log tail ---\n" + f.read()[-3000:], file=sys.stderr)
+        _shutdown(proc, log_file)
 
     with open(args.output_path, "w") as f:
         json.dump(result, f)
@@ -563,14 +560,12 @@ def cmd_serve(args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="command", required=True)
-    b = sub.add_parser("build")
-    b.add_argument("--output-dir", required=True)
     s = sub.add_parser("serve")
     s.add_argument("--model-path", required=True)
     s.add_argument("--output-path", required=True)
     s.add_argument("--port", type=int, default=DEFAULT_PORT)
     a = ap.parse_args()
-    return {"build": cmd_build, "serve": cmd_serve}[a.command](a)
+    return {"serve": cmd_serve}[a.command](a)
 
 
 if __name__ == "__main__":
