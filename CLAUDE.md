@@ -438,8 +438,9 @@ not to asserting. When writing or reviewing a test:
 - Several tests that use the same checkpoint, engine run or reference output get
   it from one `scope="module"` or `"class"` fixture built under
   `tmp_path_factory` (e.g. `rag_fake_tp1` in `tests/vllm/test_tp_integration.py`).
-- One worker subprocess per inner test file, not per class or test; one vLLM
-  engine per configuration, serving every prompt the file needs.
+- One worker subprocess per inner test file, not per class or test
+  (`tests/shared/inner_suite.py`); one vLLM engine per configuration, serving
+  every prompt the file needs.
 - PR runs get one representative of each expensive axis (`full` CUDA graphs,
   TP=2/PP=2, full model sizes, random seeds); the cross-product goes in `release`.
 - Don't repeat an HF-level check under `tests/vllm/`; don't make a test that

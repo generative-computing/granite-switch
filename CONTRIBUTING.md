@@ -168,7 +168,9 @@ of a parametrized test need the fixture, look it up with
 **Start as few processes as you can.** A GPU test runs its CUDA work in a worker
 subprocess (see `tests/vllm/conftest.py` for why), and each one pays 10 to 30
 seconds to start Python, import vLLM and set up CUDA before doing any work. Run a
-whole inner test file in one subprocess, not one subprocess per class or test.
+whole inner test file in one subprocess, not one subprocess per class or test:
+`tests/shared/inner_suite.py` does this and still reports each inner class as its
+own wrapper test (see `tests/vllm/test_model_forward.py`).
 Booting a vLLM engine takes another 30 to 100 seconds: make one engine serve
 every prompt a file needs, and assert on its output in separate tests.
 
