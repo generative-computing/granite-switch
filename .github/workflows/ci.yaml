@@ -132,6 +132,7 @@ jobs:
             -n auto -v --tb=short
 
       - name: Run the full-size hf test
+        if: ${{ !cancelled() }}
         run: |
           # Its own process: on the same xdist worker it ran just before the
           # bit-exact moe-20b cases of tests/hf/test_granitemoe_mini.py, and they
@@ -145,6 +146,7 @@ jobs:
       # same forward, and after the full-size 350m test, to tell an order effect
       # (e.g. reading uninitialized memory) from plain runner numerics.
       - name: "Diagnose moe-20b bit-exactness (temporary)"
+        if: ${{ !cancelled() }}
         continue-on-error: true
         run: |
           lscpu | grep -E "Model name|Flags" | cut -c1-200
