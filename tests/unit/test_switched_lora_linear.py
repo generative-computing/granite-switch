@@ -920,6 +920,16 @@ _SCENARIOS = [
 _SCENARIOS_LARGE = [*_SCENARIOS, _scenario_only_large_adapter]
 
 _RANDOM_SEEDS = list(range(20))
+# PR runs keep the first few random activation patterns; the hand-crafted
+# scenarios above already cover every structural case (single/dense/sparse/
+# all-base/all-one/many, plus only-large for the large-rank configs). The
+# remaining seeds add more random mixes of the same cases, in the release tier.
+_PR_SEEDS = 3
+
+
+def _seed_marks(seed):
+    return () if seed < _PR_SEEDS else (pytest.mark.release,)
+
 
 # Parametrize over: variant × model_size × module × scenario
 _PRODUCTION_TEST_CASES = []
@@ -931,7 +941,7 @@ for variant_label, variant_modules, variant_ranks in _PRODUCTION_CONFIGS:
             for scenario_fn in _SCENARIOS:
                 case_id = f"{variant_label}-{model_size}-{module_name}-{scenario_fn.__name__[10:]}"
                 _PRODUCTION_TEST_CASES.append(
-                    (
+                    pytest.param(
                         variant_label,
                         variant_modules,
                         variant_ranks,
@@ -939,6 +949,7 @@ for variant_label, variant_modules, variant_ranks in _PRODUCTION_CONFIGS:
                         module_idx,
                         scenario_fn,
                         case_id,
+                        id=case_id,
                     )
                 )
             # Randomized scenarios
@@ -947,7 +958,7 @@ for variant_label, variant_modules, variant_ranks in _PRODUCTION_CONFIGS:
                     f"{variant_label}-{model_size}-{module_name}-random_seed{seed}"
                 )
                 _PRODUCTION_TEST_CASES.append(
-                    (
+                    pytest.param(
                         variant_label,
                         variant_modules,
                         variant_ranks,
@@ -955,6 +966,8 @@ for variant_label, variant_modules, variant_ranks in _PRODUCTION_CONFIGS:
                         module_idx,
                         seed,
                         case_id,
+                        id=case_id,
+                        marks=_seed_marks(seed),
                     )
                 )
 
@@ -969,7 +982,7 @@ for variant_label, variant_modules, variant_ranks in _LARGE_RANK_CONFIGS:
             for scenario_fn in _SCENARIOS_LARGE:
                 case_id = f"{variant_label}-{model_size}-{module_name}-{scenario_fn.__name__[10:]}"
                 _LARGE_RANK_TEST_CASES.append(
-                    (
+                    pytest.param(
                         variant_label,
                         variant_modules,
                         variant_ranks,
@@ -977,6 +990,7 @@ for variant_label, variant_modules, variant_ranks in _LARGE_RANK_CONFIGS:
                         module_idx,
                         scenario_fn,
                         case_id,
+                        id=case_id,
                     )
                 )
             # Randomized scenarios (13 adapters including the large one)
@@ -985,7 +999,7 @@ for variant_label, variant_modules, variant_ranks in _LARGE_RANK_CONFIGS:
                     f"{variant_label}-{model_size}-{module_name}-random_seed{seed}"
                 )
                 _LARGE_RANK_TEST_CASES.append(
-                    (
+                    pytest.param(
                         variant_label,
                         variant_modules,
                         variant_ranks,
@@ -993,6 +1007,8 @@ for variant_label, variant_modules, variant_ranks in _LARGE_RANK_CONFIGS:
                         module_idx,
                         seed,
                         case_id,
+                        id=case_id,
+                        marks=_seed_marks(seed),
                     )
                 )
 
@@ -1013,7 +1029,6 @@ class TestProductionConfigs:
     @pytest.mark.parametrize(
         "variant_label,variant_modules,variant_ranks,model_size,module_idx,scenario_or_seed,case_id",
         _PRODUCTION_TEST_CASES,
-        ids=[c[-1] for c in _PRODUCTION_TEST_CASES],
     )
     def test_production_forward(
         self,
@@ -1093,7 +1108,6 @@ class TestLargeRankConfigs:
     @pytest.mark.parametrize(
         "variant_label,variant_modules,variant_ranks,model_size,module_idx,scenario_or_seed,case_id",
         _LARGE_RANK_TEST_CASES,
-        ids=[c[-1] for c in _LARGE_RANK_TEST_CASES],
     )
     def test_large_rank_forward(
         self,
