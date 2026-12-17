@@ -81,7 +81,8 @@ Three workflows run automatically when a PR is opened against `main` or a commit
 
 **Jobs:**
 1. `pre-commit` — runs `uvx pre-commit run --all-files`, executing the **exact same hooks** as the local pre-commit stage, pinned to the same versions in `.pre-commit-config.yaml`. This is the single source of truth: CI and local pre-commit can never drift, and any hook added or bumped in the config applies in CI automatically with no workflow edits. It covers ruff-format + ruff, `check-toml` / `check-yaml`, `validate-links` (broken local links / stale labels / broken first-party imports), `check-liquid-syntax` (Liquid delimiters in `docs/` pages), `check-headers` (SPDX), the hygiene hooks (`end-of-file-fixer`, `trailing-whitespace`, `mixed-line-ending`, `check-merge-conflict`, `check-added-large-files`, `check-case-conflict`), `nbstripout`, and `uv-lock`. All are **blocking**: the tree is clean (see [Ruff rollout](#ruff-rollout-format-first-then-enforce)), so any new violation fails the build. Auto-fixing hooks (ruff, `end-of-file-fixer`, `check-headers`, `uv-lock`) modify files when something is wrong; pre-commit then reports failure and prints the diff (`--show-diff-on-failure`), telling the contributor to run pre-commit locally and re-commit. The DCO hooks (`add-signoff`, `check-dco`) run at the `prepare-commit-msg` / `commit-msg` stages, which `pre-commit run --all-files` does **not** execute — they are covered by `dco.yaml` instead. Hook environments are cached (`~/.cache/pre-commit`, keyed on the config file) so they don't reinstall every run.
-2. `test-cpu` (needs `pre-commit`) — runs `tests/unit/` on Python 3.11 and 3.12 in parallel, filtered with `-m "not requires_model and not gpu and not slow and not deep and not release"`. This is the **CI-safe set**: within `tests/unit/`, tests that download/compose real models (`requires_model`), need CUDA (`gpu`), hit the network or run long (`slow`), or are the expensive code-theory suite (`deep`) are still **excluded** by the marker filter. `tests/composer/` and `tests/hf/` are **not run in CI at all**: even filtered, they are heavy enough to exhaust the GitHub Actions CPU-minutes quota and get killed mid-run. All coverage beyond the unit suite — composer, HF, vLLM, and integration — runs on the GPU cluster instead (see [Manual: GPU Tests](#manual-gpu-tests))
+2. `test-cpu` (needs `pre-commit`) — runs `tests/unit/` on Python 3.11 and 3.12 in parallel, filtered with `-m "not requires_model and not gpu and not slow and not deep and not release"`. This is the **CI-safe set**: within `tests/unit/`, tests that download/compose real models (`requires_model`), need CUDA (`gpu`), hit the network or run long (`slow`), or are the expensive code-theory suite (`deep`) are still **excluded** by the marker filter. `tests/composer/` and `tests/hf/` run in the next job.
+3. `test-cpu-hf-composer` (needs `pre-commit`) — runs `tests/hf/` and `tests/composer/` on Python 3.12 with pytest-xdist (`-n auto`), filtered with `-m "not requires_model and not gpu and not deep and not release"`: the same denylist minus `not slow`, since the slow tests there are compose end-to-end runs on fake models. Run serially they exhausted the Actions CPU-minutes quota; Actions bills a runner's wall time, so four workers cut the minutes too (about 3 min). What it leaves out, `requires_model` and the release tier, runs on the GPU cluster with vLLM and integration (see [Manual: GPU Tests](#manual-gpu-tests))
 
 Coverage is uploaded to [Codecov](https://codecov.io) after each test run (see [Coverage](#coverage) below).
 
@@ -145,9 +146,9 @@ make test-gpu        # vllm + integration tests
 make test-gpu-full   # + regression suite
 ```
 
-The `composer` and `hf` suites are CPU-runnable but too heavy for the GitHub
-Actions quota, so they are excluded from CI (only `tests/unit/` runs there). Run
-them manually on a machine with adequate RAM/disk — locally or on the cluster:
+The `composer` and `hf` suites run in CI in parallel (`test-cpu-hf-composer`).
+To run them locally, use pytest-xdist (`pytest tests/hf/ tests/composer/ -n auto`)
+or:
 
 ```bash
 make test-cpu        # unit + composer + hf
@@ -314,7 +315,10 @@ behind its Hub repo.
 representative case.
 
 - `tests/vllm/test_granite4_mini.py`: vLLM classes on `4.0-micro`; `4.0-1b` and
-  `4.0-350m` in release. The CPU weight-transfer classes run every variant.
+  `4.0-350m` in release. The CPU weight-transfer checks, in
+  `tests/hf/test_granite4_mini.py`, run every variant.
+- `tests/hf/test_granite4_fullsize.py`: `4.0-350m` on PRs (4 GB of RAM, so it fits
+  the CPU CI runner); `4.0-1b` (15 GB) and `4.0-micro` (30 GB) in release.
 - `tests/vllm/test_granite4_fullsize.py`: the GPU class is release-only.
 - `tests/vllm/test_multi_adapter_equivalence.py`: a fake `granite-4.1-3b` on PRs;
   the real `4.1-3b` and `4.2-3b` (the ChatML template) in release.

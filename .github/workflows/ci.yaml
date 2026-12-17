@@ -95,15 +95,14 @@ jobs:
   # only on the GPU cluster, one test at a time, because serially they used up
   # the Actions CPU-minutes quota; Actions bills a runner's wall time, so four
   # workers on the runner's four cores cut the minutes as well as the wait
-  # (about 3.5 min locally with -n 4). One Python version: these suites test our
+  # (about 3 min locally with -n 4). One Python version: these suites test our
   # code against transformers, not the interpreter, and tests/unit/ already
   # covers both versions.
   #
-  # test_granite4_fullsize.py is left out: its 4.0-micro case builds two
-  # full-size models and peaks near 30 GB of RAM, past a standard runner's 16 GB.
-  # It still runs on the GPU cluster, as does tests/composer/test_head_manifest_compose.py
-  # (requires_model: it fetches the real Granite tokenizers). Those two files are
-  # the only hf/composer tests this job does not cover.
+  # Nothing in these two directories is left out except by marker: the release
+  # tier (real models; full-size 4.0-1b and 4.0-micro, which need more RAM than a
+  # runner's 16 GB) and requires_model run on the GPU cluster. Every selected test
+  # passes with the Hub offline and an empty HF cache, measured.
   test-cpu-hf-composer:
     name: CPU Tests (hf + composer)
     needs: pre-commit
@@ -124,8 +123,9 @@ jobs:
         run: |
           # test-cpu's marker filter, minus "not slow": the slow tests here are
           # compose end-to-end runs on fake models, about a minute in parallel,
-          # and this job is what covers them now. -s has no effect under xdist.
+          # and this job is what covers them now. The one slow test that hits the
+          # live Hub (TestRealHubMetadata) is also release, so it stays out.
+          # -s has no effect under xdist.
           uv run pytest tests/hf/ tests/composer/ \
             -m "not requires_model and not gpu and not deep and not release" \
-            --ignore=tests/hf/test_granite4_fullsize.py \
             -n auto -v --tb=short

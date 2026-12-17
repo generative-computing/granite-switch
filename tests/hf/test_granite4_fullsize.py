@@ -72,11 +72,22 @@ def _run_equivalence(cfg_dict, *, seq_len=8):
 
 _MODEL_NAMES = sorted(GRANITE4_FULLSIZE.keys())
 
+# PR runs keep the smallest size, which still checks real dimensions and real
+# multipliers; the release tier runs the rest, which add only scale (as on the vLLM
+# side, tests/vllm/test_granite4_fullsize.py). Measured peak RAM: 4.0 GB for 350m,
+# 15.1 GB for 1b, 29.7 GB for micro. The PR case has to fit a GitHub runner (16 GB),
+# where the CPU CI job runs this file.
+_PR_MODEL = "4.0-350m"
+_MODEL_PARAMS = [
+    pytest.param(name, marks=() if name == _PR_MODEL else pytest.mark.release)
+    for name in _MODEL_NAMES
+]
+
 
 class TestGranite4FullSize:
     """Full-size equivalence: GraniteSwitch sans LoRA == upstream GraniteMoeHybrid."""
 
-    @pytest.mark.parametrize("model_name", _MODEL_NAMES)
+    @pytest.mark.parametrize("model_name", _MODEL_PARAMS)
     def test_logits_match(self, model_name):
         """Logits match on short sequence at full model dimensions.
 
