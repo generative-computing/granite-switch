@@ -63,12 +63,14 @@ def model_pair(request):
 
 
 class TestGraniteMoeFamilyEquivalence:
-    """GraniteSwitch sans LoRA is bit-exact against upstream granitemoe.
+    """GraniteSwitch sans LoRA matches upstream granitemoe to within a ULP.
 
-    Bit-exact and not merely close: fused QKV is a concatenation of the same
-    three matmuls, and the expert bank is called by the same upstream module.
-    Any drift here is a real weight-mapping or forward-path bug, so the
-    tolerance is deliberately zero.
+    The expert bank is the same upstream module, but the fused QKV projection
+    is one wider matmul, not the three separate ones upstream runs, and a CPU
+    BLAS can pick a different kernel for it: on an AMD EPYC 9V74 GitHub runner
+    moe-20b differed by 3.7e-8 (deterministically), while other CPUs give
+    bit-identical logits. get_tolerances()' no-adapter bound (1e-5) covers that
+    and still fails on a real weight-mapping or forward-path bug.
     """
 
     def test_logits_short(self, model_pair):
@@ -81,12 +83,13 @@ class TestGraniteMoeFamilyEquivalence:
             upstream_out = upstream(input_ids=input_ids, use_cache=False)
             switch_out = switch(input_ids=input_ids, use_cache=False)
 
-        torch.testing.assert_close(
+        atol, rtol = get_tolerances(GRANITEMOE_MINI[name].get("layer_types", []))
+        assert_close(
             switch_out.logits,
             upstream_out.logits,
-            atol=0.0,
-            rtol=0.0,
-            msg=f"{name}: short sequence logits should be bit-exact",
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: short sequence logits diverge",
         )
 
     def test_logits_long(self, model_pair):
@@ -99,12 +102,13 @@ class TestGraniteMoeFamilyEquivalence:
             upstream_out = upstream(input_ids=input_ids, use_cache=False)
             switch_out = switch(input_ids=input_ids, use_cache=False)
 
-        torch.testing.assert_close(
+        atol, rtol = get_tolerances(GRANITEMOE_MINI[name].get("layer_types", []))
+        assert_close(
             switch_out.logits,
             upstream_out.logits,
-            atol=0.0,
-            rtol=0.0,
-            msg=f"{name}: long sequence logits should be bit-exact",
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: long sequence logits diverge",
         )
 
     def test_logits_batch(self, model_pair):
@@ -117,12 +121,13 @@ class TestGraniteMoeFamilyEquivalence:
             upstream_out = upstream(input_ids=input_ids, use_cache=False)
             switch_out = switch(input_ids=input_ids, use_cache=False)
 
-        torch.testing.assert_close(
+        atol, rtol = get_tolerances(GRANITEMOE_MINI[name].get("layer_types", []))
+        assert_close(
             switch_out.logits,
             upstream_out.logits,
-            atol=0.0,
-            rtol=0.0,
-            msg=f"{name}: batched logits should be bit-exact",
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: batched logits diverge",
         )
 
 
@@ -221,8 +226,8 @@ def _make_zero_adapter_pair(cfg_dict):
 class TestZeroAdapterNoHiding:
     """Zero LoRA weights, adapter infrastructure active, no control tokens.
 
-    adapter_indices=0 everywhere and no hiding is triggered, so SingleSwitch is
-    bit-exact.
+    adapter_indices=0 everywhere and no hiding is triggered, so the switch is
+    inert and logits match upstream within get_tolerances()' no-adapter bound.
     """
 
     @pytest.fixture(params=_MODEL_NAMES)
@@ -240,12 +245,13 @@ class TestZeroAdapterNoHiding:
             upstream_out = upstream(input_ids=input_ids, use_cache=False)
             switch_out = switch(input_ids=input_ids, use_cache=False)
 
-        torch.testing.assert_close(
+        atol, rtol = get_tolerances(GRANITEMOE_MINI[name].get("layer_types", []))
+        assert_close(
             switch_out.logits,
             upstream_out.logits,
-            atol=0.0,
-            rtol=0.0,
-            msg=f"{name}: should be bit-exact with no control tokens",
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: logits diverge with no control tokens",
         )
 
 

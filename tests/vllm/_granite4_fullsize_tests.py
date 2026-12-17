@@ -100,20 +100,11 @@ class TestGranite4FullSizeEquivalence:
             enable_prefix_caching=False,
         )
 
-        tol = get_tolerances(layer_types)
-        if tol is None:
-            torch.testing.assert_close(
-                switch,
-                upstream,
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{model_name}: logprobs should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch,
-                upstream,
-                atol=tol[0],
-                rtol=tol[1],
-                msg=f"{model_name}: full-size logprobs diverge",
-            )
+        atol, rtol = get_tolerances(layer_types)
+        assert_close(
+            switch,
+            upstream,
+            atol=atol,
+            rtol=rtol,
+            msg=f"{model_name}: full-size logprobs diverge",
+        )

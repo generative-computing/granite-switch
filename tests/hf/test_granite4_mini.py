@@ -61,7 +61,7 @@ class TestGranite4FamilyEquivalence:
 
     def test_weight_transfer(self, model_pair):
         """All switch parameters populated from upstream weights."""
-        name, upstream, switch = model_pair
+        _name, upstream, _switch = model_pair
         assert upstream is not None
 
     def test_logits_short(self, model_pair):
@@ -76,23 +76,14 @@ class TestGranite4FamilyEquivalence:
             upstream_out = upstream(input_ids=input_ids, use_cache=False)
             switch_out = switch(input_ids=input_ids, use_cache=False)
 
-        tol = get_tolerances(layer_types, long_sequence=False)
-        if tol is None:
-            torch.testing.assert_close(
-                switch_out.logits,
-                upstream_out.logits,
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{name}: mamba-only logits should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch_out.logits,
-                upstream_out.logits,
-                atol=tol[0],
-                rtol=tol[1],
-                msg=f"{name}: short sequence logits diverge",
-            )
+        atol, rtol = get_tolerances(layer_types, long_sequence=False)
+        assert_close(
+            switch_out.logits,
+            upstream_out.logits,
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: short sequence logits diverge",
+        )
 
     def test_logits_long(self, model_pair):
         """Longer sequence — fused QKV error compounds through mamba."""
@@ -106,23 +97,14 @@ class TestGranite4FamilyEquivalence:
             upstream_out = upstream(input_ids=input_ids, use_cache=False)
             switch_out = switch(input_ids=input_ids, use_cache=False)
 
-        tol = get_tolerances(layer_types, long_sequence=True)
-        if tol is None:
-            torch.testing.assert_close(
-                switch_out.logits,
-                upstream_out.logits,
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{name}: mamba-only logits should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch_out.logits,
-                upstream_out.logits,
-                atol=tol[0],
-                rtol=tol[1],
-                msg=f"{name}: long sequence logits diverge",
-            )
+        atol, rtol = get_tolerances(layer_types, long_sequence=True)
+        assert_close(
+            switch_out.logits,
+            upstream_out.logits,
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: long sequence logits diverge",
+        )
 
     def test_logits_batch(self, model_pair):
         """Batched input."""
@@ -136,23 +118,14 @@ class TestGranite4FamilyEquivalence:
             upstream_out = upstream(input_ids=input_ids, use_cache=False)
             switch_out = switch(input_ids=input_ids, use_cache=False)
 
-        tol = get_tolerances(layer_types, long_sequence=False)
-        if tol is None:
-            torch.testing.assert_close(
-                switch_out.logits,
-                upstream_out.logits,
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{name}: mamba-only batched logits should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch_out.logits,
-                upstream_out.logits,
-                atol=tol[0],
-                rtol=tol[1],
-                msg=f"{name}: batched logits diverge",
-            )
+        atol, rtol = get_tolerances(layer_types, long_sequence=False)
+        assert_close(
+            switch_out.logits,
+            upstream_out.logits,
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: batched logits diverge",
+        )
 
 
 # ── Zero-adapter infrastructure tests ──────────────────────────
@@ -191,6 +164,7 @@ def _make_zero_adapter_pair(cfg_dict):
                 "control_to_substitute_lut",
             )
         ), f"Unexpected unloaded parameter: {name}"
+    assert unloaded, "Expected LoRA/switch params to be unloaded"
 
     # Zero all LoRA weights defensively
     zero_lora_weights(switch)
@@ -204,8 +178,9 @@ class TestZeroAdapterNoHiding:
     No control tokens in input -- adapter_indices=0 everywhere.
     No hiding triggered (no adapter tokens in input).
 
-    Skinned: bit-exact -- with no control token the switch is inert (no
-    counting perturbation, adapter_indices=0), so logits match upstream.
+    With no control token the switch is inert (no counting perturbation,
+    adapter_indices=0), so logits match upstream within get_tolerances()'
+    no-adapter bound, like the sans-LoRA tests above.
     """
 
     @pytest.fixture(params=_MODEL_NAMES)
@@ -224,13 +199,14 @@ class TestZeroAdapterNoHiding:
             upstream_out = upstream(input_ids=input_ids, use_cache=False)
             switch_out = switch(input_ids=input_ids, use_cache=False)
 
-        # Skinned: bit-exact -- the switch is inert with no control token
-        torch.testing.assert_close(
+        # The switch is inert with no control token, so the no-adapter bound holds.
+        atol, rtol = get_tolerances(GRANITE4_MINI[name].get("layer_types", []))
+        assert_close(
             switch_out.logits,
             upstream_out.logits,
-            atol=0.0,
-            rtol=0.0,
-            msg=f"{name}: should be bit-exact with no control tokens",
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: logits diverge with no control tokens",
         )
 
 
@@ -268,23 +244,16 @@ class TestZeroAdapterEquivalence:
 
         # Mask out kv_hidden positions (intentionally different due to hiding)
         visible = get_visible_mask(input_ids)
-        tol = get_tolerances(layer_types, long_sequence=False, has_kv_hidden=True)
-        if tol is None:
-            torch.testing.assert_close(
-                switch_out.logits[visible],
-                upstream_out.logits[visible],
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{name}: mamba-only logits should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch_out.logits[visible],
-                upstream_out.logits[visible],
-                atol=tol[0],
-                rtol=tol[1],
-                msg=f"{name}: short sequence logits diverge (zero-adapter)",
-            )
+        atol, rtol = get_tolerances(
+            layer_types, long_sequence=False, has_kv_hidden=True
+        )
+        assert_close(
+            switch_out.logits[visible],
+            upstream_out.logits[visible],
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: short sequence logits diverge (zero-adapter)",
+        )
 
     def test_logits_long(self, model_pair):
         """Longer sequence with active adapter switching."""
@@ -299,23 +268,14 @@ class TestZeroAdapterEquivalence:
 
         # Mask out kv_hidden positions (intentionally different due to hiding)
         visible = get_visible_mask(input_ids)
-        tol = get_tolerances(layer_types, long_sequence=True, has_kv_hidden=True)
-        if tol is None:
-            torch.testing.assert_close(
-                switch_out.logits[visible],
-                upstream_out.logits[visible],
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{name}: mamba-only logits should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch_out.logits[visible],
-                upstream_out.logits[visible],
-                atol=tol[0],
-                rtol=tol[1],
-                msg=f"{name}: long sequence logits diverge (zero-adapter)",
-            )
+        atol, rtol = get_tolerances(layer_types, long_sequence=True, has_kv_hidden=True)
+        assert_close(
+            switch_out.logits[visible],
+            upstream_out.logits[visible],
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: long sequence logits diverge (zero-adapter)",
+        )
 
     def test_logits_batch(self, model_pair):
         """Batched input with active adapter switching."""
@@ -330,20 +290,13 @@ class TestZeroAdapterEquivalence:
 
         # Mask out kv_hidden positions (intentionally different due to hiding)
         visible = get_visible_mask(input_ids)
-        tol = get_tolerances(layer_types, long_sequence=False, has_kv_hidden=True)
-        if tol is None:
-            torch.testing.assert_close(
-                switch_out.logits[visible],
-                upstream_out.logits[visible],
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{name}: mamba-only batched logits should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch_out.logits[visible],
-                upstream_out.logits[visible],
-                atol=tol[0],
-                rtol=tol[1],
-                msg=f"{name}: batched logits diverge (zero-adapter)",
-            )
+        atol, rtol = get_tolerances(
+            layer_types, long_sequence=False, has_kv_hidden=True
+        )
+        assert_close(
+            switch_out.logits[visible],
+            upstream_out.logits[visible],
+            atol=atol,
+            rtol=rtol,
+            msg=f"{name}: batched logits diverge (zero-adapter)",
+        )

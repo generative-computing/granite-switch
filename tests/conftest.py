@@ -2,6 +2,7 @@
 """Shared fixtures for granite_switch tests."""
 
 import os
+from collections import defaultdict
 
 import pytest
 
@@ -66,6 +67,41 @@ def pytest_configure(config):
         except Exception:
             gpus = ["0"]
     os.environ["CUDA_VISIBLE_DEVICES"] = gpus[worker_num % len(gpus)]
+
+
+# ── Time per test file ────────────────────────────────────────────
+# `--durations` (pyproject addopts) lists the slowest single tests, which hides a
+# file whose cost is spread over many quick ones: 1,320 kernel cases at a few
+# seconds each never reach the top 50, yet they add up to minutes. This sums the
+# setup + call + teardown of every test by the file it lives in. Under xdist the
+# controller receives every worker's reports, so the totals cover the whole run.
+# An isolated-subprocess item (tests/vllm/conftest.py) counts under its module.
+
+_FILE_SECONDS = defaultdict(float)
+_FILE_TESTS = defaultdict(set)
+_TOP_FILES = 30
+
+
+def pytest_runtest_logreport(report):
+    path = report.location[0] if report.location else report.nodeid.split("::")[0]
+    _FILE_SECONDS[path] += report.duration
+    _FILE_TESTS[path].add(report.nodeid)
+
+
+def pytest_terminal_summary(terminalreporter):
+    if not _FILE_SECONDS:
+        return
+    total = sum(_FILE_SECONDS.values())
+    ranked = sorted(_FILE_SECONDS.items(), key=lambda kv: kv[1], reverse=True)
+    terminalreporter.write_sep("=", f"slowest {_TOP_FILES} files")
+    for path, seconds in ranked[:_TOP_FILES]:
+        terminalreporter.write_line(
+            f"{seconds:9.2f}s {100 * seconds / total:5.1f}%"
+            f" {len(_FILE_TESTS[path]):5d} tests  {path}"
+        )
+    terminalreporter.write_line(
+        f"{total:9.2f}s total in tests, over {len(_FILE_SECONDS)} files"
+    )
 
 
 @pytest.fixture

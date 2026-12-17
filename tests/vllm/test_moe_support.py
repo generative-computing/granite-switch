@@ -7,11 +7,11 @@ never creates a CUDA context (required for Exclusive_Process GPU mode).
 """
 
 import importlib.util
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
+
+from tests.shared.inner_suite import run_inner_file
 
 _VLLM_AVAILABLE = importlib.util.find_spec("vllm") is not None
 
@@ -21,44 +21,44 @@ pytestmark = pytest.mark.skipif(
 )
 
 _INNER = Path(__file__).parent / "_moe_support_tests.py"
-_TIMEOUT = 900
+_TIMEOUT = 1800
 
 
-def _run_inner_class(class_name):
-    cmd = [
-        sys.executable,
-        "-m",
-        "pytest",
-        str(_INNER),
-        "-v",
-        "-s",
-        "--tb=short",
-        "-k",
-        class_name,
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=_TIMEOUT)
-    if result.stdout:
-        print(result.stdout[-6000:])
-    if result.stderr:
-        print("STDERR:", result.stderr[-2000:])
-    assert result.returncode == 0, f"Inner tests failed (exit {result.returncode})"
+# The whole inner file runs in ONE subprocess, shared by every class below:
+# each class used to start its own, paying Python + vLLM + CUDA start-up
+# every time (tests/shared/inner_suite.py).
+@pytest.fixture(scope="module")
+def inner(tmp_path_factory):
+    return run_inner_file(_INNER, tmp_path_factory, timeout=_TIMEOUT)
 
 
 class TestLoRAMoEConstruction:
-    def test_suite(self):
-        _run_inner_class("TestLoRAMoEConstruction")
+    def test_suite(self, inner):
+        inner.assert_passed("TestLoRAMoEConstruction")
 
 
 class TestSRMoEConstruction:
-    def test_suite(self):
-        _run_inner_class("TestSRMoEConstruction")
+    def test_suite(self, inner):
+        inner.assert_passed("TestSRMoEConstruction")
 
 
 class TestLoRAMoEWeightLoad:
-    def test_suite(self):
-        _run_inner_class("TestLoRAMoEWeightLoad")
+    def test_suite(self, inner):
+        inner.assert_passed("TestLoRAMoEWeightLoad")
 
 
 class TestSRMoEWeightLoad:
-    def test_suite(self):
-        _run_inner_class("TestSRMoEWeightLoad")
+    def test_suite(self, inner):
+        inner.assert_passed("TestSRMoEWeightLoad")
+
+
+_CLAIMED = [
+    "TestLoRAMoEConstruction",
+    "TestSRMoEConstruction",
+    "TestLoRAMoEWeightLoad",
+    "TestSRMoEWeightLoad",
+]
+
+
+def test_every_inner_class_is_reported(inner):
+    inner.assert_all_claimed(_CLAIMED)

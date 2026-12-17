@@ -14,6 +14,12 @@ hardware- and version-specific), so a numeric band would be flaky.
 
 Each budget runs in its own subprocess so only one vLLM engine is resident.
 
+Every engine start costs about a minute, so PR runs start the ones that cover
+each path once and the release tier adds the rest: the 256 and 101 chunk
+budgets, the FULL-graph variants of the SR final-slot and SR PP=2 tests, and
+the FULL-graph run of the intermediate-layer test. FULL capture/replay stays
+on PRs through the base, SR per-layer and two-slot tests.
+
 Two sources for the base-model tests (tests/shared/model_sources.py): ``fake`` on
 every PR run, a tiny granite-4.1-3b built from captured copies of the real repo;
 ``real``, the published one, in the release tier. ``CLS_TEST_BASE`` overrides the
@@ -66,6 +72,12 @@ def _mid_layer(base, fraction):
 # (single pass); 256 leaves a wide final chunk; 101 a narrow one; 48 splits into many
 # passes. Budgets differing only in pass count exercise no additional path.
 BUDGETS = [None, 256, 101, 48]
+# PR runs compare the smallest budget (many passes) against the unchunked one.
+_PR_BUDGETS = {None, 48}
+
+
+def _release_unless(on_pr):
+    return () if on_pr else (pytest.mark.release,)
 
 
 def _env():
@@ -166,7 +178,9 @@ def composed_sr_probes(tmp_path_factory):
     return _compose(tmp_path_factory, ["compose-sr-probes"], "sr_probes_ckpt")
 
 
-@pytest.mark.parametrize("mode", ["eager", "full"])
+@pytest.mark.parametrize(
+    "mode", ["eager", pytest.param("full", marks=pytest.mark.release)]
+)
 def test_sr_checkpoint_serves_final_probe_slot(composed_sr, mode):
     """The identity head scores the served hidden state; transport stays exact."""
     served = _run_worker(
@@ -199,14 +213,25 @@ def test_sr_checkpoint_serves_final_probe_slot(composed_sr, mode):
     ]
 
 
-@pytest.fixture(scope="module", params=["eager", "full"])
-def sr_probe_reference(composed_sr_probes, request):
-    mode = request.param
-    return mode, _run_worker(
-        composed_sr_probes["outdir"],
-        [f"run-sr-pp-{mode}", "1"],
-        {"CLS_CKPT": composed_sr_probes["ckpt"]},
-    )
+@pytest.fixture(scope="module")
+def sr_probe_reference(composed_sr_probes):
+    """PP=1 serve of the SR per-layer checkpoint, one engine per mode, on demand.
+
+    Shared by the PP=1 test and the PP=2 comparison, which are parametrized over
+    the mode themselves so each can keep a different set of modes on PRs.
+    """
+    served = {}
+
+    def get(mode):
+        if mode not in served:
+            served[mode] = _run_worker(
+                composed_sr_probes["outdir"],
+                [f"run-sr-pp-{mode}", "1"],
+                {"CLS_CKPT": composed_sr_probes["ckpt"]},
+            )
+        return served[mode]
+
+    return get
 
 
 def _check_sr_layer_probes(result, mode, pp):
@@ -245,16 +270,21 @@ def _check_sr_layer_probes(result, mode, pp):
     assert not failures, "\n".join(failures)
 
 
-def test_sr_probe_reads_each_layer_under_replay(sr_probe_reference):
+@pytest.mark.parametrize("mode", ["eager", "full"])
+def test_sr_probe_reads_each_layer_under_replay(sr_probe_reference, mode):
     """One GPU: probes at layer 0, layer 1 and final norm beside an SR slot."""
-    mode, served = sr_probe_reference
-    _check_sr_layer_probes(served, mode, 1)
+    _check_sr_layer_probes(sr_probe_reference(mode), mode, 1)
 
 
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two GPUs for PP=2")
-def test_sr_layer_probes_across_pipeline_stages(composed_sr_probes, sr_probe_reference):
+@pytest.mark.parametrize(
+    "mode", ["eager", pytest.param("full", marks=pytest.mark.release)]
+)
+def test_sr_layer_probes_across_pipeline_stages(
+    composed_sr_probes, sr_probe_reference, mode
+):
     """Same checkpoint and execution mode: PP=2 must preserve PP=1 score rows."""
-    mode, reference = sr_probe_reference
+    reference = sr_probe_reference(mode)
     served = _run_worker(
         composed_sr_probes["outdir"],
         [f"run-sr-pp-{mode}", "2"],
@@ -315,33 +345,41 @@ def test_full_cudagraph_mode_does_not_crash_and_matches_eager(composed):
             assert actual["is_label"]
 
 
-def test_probe_token_stable_across_chunk_budgets(composed):
-    """Emitted verdict token identical across chunk budgets."""
-    label_ids = set(composed["label_token_ids"])
-    assert len(composed["prompt_ids"]) > min(b for b in BUDGETS if b), (
-        "the prompt must be longer than the smallest budget so it chunks"
+def _serve_at_budget(composed, budget):
+    return _run_worker(
+        composed["outdir"],
+        ["run", "none" if budget is None else str(budget)],
+        _composed_env(composed),
+        timeout=1200,
     )
 
-    results = {
-        b: _run_worker(
-            composed["outdir"],
-            ["run", "none" if b is None else str(b)],
-            _composed_env(composed),
-            timeout=1200,
-        )
-        for b in BUDGETS
-    }
 
-    ref = results[None]
+@pytest.fixture(scope="module")
+def unchunked(composed):
+    """The verdict served in a single prefill pass, the chunked tests' reference."""
+    ref = _serve_at_budget(composed, None)
+    label_ids = set(composed["label_token_ids"])
     assert ref["token_id"] in label_ids, (
         f"unchunked verdict {ref['token_id']} is not a label token {label_ids}; "
         f"the probe exit did not fire"
     )
-    for b, r in results.items():
-        assert r["token_id"] == ref["token_id"], (
-            f"budget={b} emitted {r['token_id']} ({r['text']!r}) != unchunked "
-            f"{ref['token_id']} ({ref['text']!r})"
-        )
+    return ref
+
+
+@pytest.mark.parametrize(
+    "budget",
+    [pytest.param(b, marks=_release_unless(b in _PR_BUDGETS)) for b in BUDGETS if b],
+)
+def test_probe_token_stable_across_chunk_budgets(composed, unchunked, budget):
+    """Emitted verdict token identical to the unchunked one at each chunk budget."""
+    assert len(composed["prompt_ids"]) > budget, (
+        "the prompt must be longer than the budget so it chunks"
+    )
+    r = _serve_at_budget(composed, budget)
+    assert r["token_id"] == unchunked["token_id"], (
+        f"budget={budget} emitted {r['token_id']} ({r['text']!r}) != unchunked "
+        f"{unchunked['token_id']} ({unchunked['text']!r})"
+    )
 
 
 # Score-gap tolerance against the fp32 HF reference; this comparison also
@@ -485,14 +523,9 @@ def _print_final_layer_activation(name, served, reference_hidden, reference_scor
     print(f"  activation contribution:           {vllm_gap - hf_gap:.4f}")
 
 
-def test_probe_reads_an_intermediate_layer_correctly(base_model, tmp_path_factory):
-    """A layer-20 slot under eager and FULL, against an fp32 HF layer-20 reference.
-
-    The fixed seed-0 head's reference margin (about 0.07) is below the score
-    tolerance, so the winning label is inconclusive and this does not identify
-    layer 20 against nearby layers; it shows the path serves in both modes with
-    a score gap within tolerance of the layer-20 reference.
-    """
+@pytest.fixture(scope="module")
+def layer_ckpt(base_model, tmp_path_factory):
+    """A probe checkpoint reading the middle layer, composed once for both modes."""
     read_layer = _mid_layer(base_model, 0.5)  # layer 20 of the real 40-layer base
     result = _compose(
         tmp_path_factory,
@@ -500,27 +533,42 @@ def test_probe_reads_an_intermediate_layer_correctly(base_model, tmp_path_factor
         "cls_layer_ckpt",
         base=base_model,
     )
+    result["read_layer"] = read_layer
+    result["pids_path"] = _write_pids(result)
+    return result
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "run-at-layer",
+        pytest.param("run-at-layer-full-cudagraph", marks=pytest.mark.release),
+    ],
+)
+def test_probe_reads_an_intermediate_layer_correctly(layer_ckpt, mode):
+    """A layer-20 slot against an fp32 HF layer-20 reference, per mode (FULL: release).
+
+    The fixed seed-0 head's reference margin (about 0.07) is below the score
+    tolerance, so the winning label is inconclusive and this does not identify
+    layer 20 against nearby layers; it shows the path serves in both modes with
+    a score gap within tolerance of the layer-20 reference.
+    """
+    result = layer_ckpt
     label_token_ids = result["label_token_ids"]
     env = {
         "CLS_CKPT": result["ckpt"],
-        "CLS_PIDS": _write_pids(result),
+        "CLS_PIDS": result["pids_path"],
         "CLS_LABEL_IDS": json.dumps(label_token_ids),
     }
-    # Serve both modes before asserting so one failure cannot hide the other.
-    served_by_mode = {
-        mode: _run_worker(result["outdir"], [mode], env)
-        for mode in ("run-at-layer", "run-at-layer-full-cudagraph")
-    }
-    failures = []
-    for mode, served in served_by_mode.items():
-        failures += _check_served_scores(
-            f"{mode} (layer={read_layer})",
-            served,
-            result["ground_truth_scores"],
-            result["ground_truth_label_id"],
-            label_token_ids,
-            min_label_margin=1.0,
-        )
+    served = _run_worker(result["outdir"], [mode], env)
+    failures = _check_served_scores(
+        f"{mode} (layer={result['read_layer']})",
+        served,
+        result["ground_truth_scores"],
+        result["ground_truth_label_id"],
+        label_token_ids,
+        min_label_margin=1.0,
+    )
     assert not failures, "\n".join(failures)
 
 

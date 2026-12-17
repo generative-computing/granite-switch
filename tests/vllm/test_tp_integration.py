@@ -9,6 +9,8 @@ above TOPK_OVERLAP_MIN for why that is not a well-defined invariant.
 
 Each step (build, run@TP=1, run@TP=2) runs in a separate subprocess to avoid
 CUDA fork issues — follows the same pattern as test_generation_equivalence.py.
+Cases 1 (fake) and 3 share one build and one TP=1 run (the ``rag_fake_tp1``
+fixture); each still makes its own TP=2 run.
 
 Test cases:
   1. granite-4.0-micro with adapters from ibm-granite/granitelib-rag-r1.0: a fake
@@ -149,67 +151,84 @@ def _build_and_compare(
 
     Not an exact-text check — see comment above TOPK_OVERLAP_MIN for why.
     """
-    records_tp1, records_tp2 = _build_and_run(
-        work_dir, build_args, label, intrinsic_name, token_prompts
+    model_dir = _build(work_dir, build_args, label)
+    run_extra = _run_extra(intrinsic_name, token_prompts)
+    records_tp1 = _generate(work_dir, model_dir, 1, label, run_extra)
+    records_tp2 = _generate(work_dir, model_dir, 2, label, run_extra)
+    _assert_runs_agree(label, records_tp1, records_tp2)
+
+
+def _build(work_dir, build_args, label):
+    """Compose the checkpoint into ``work_dir`` and return its path."""
+    model_dir = os.path.join(work_dir, "switch-model")
+    _run_step(f"build ({label})", *build_args, "--output-dir", model_dir)
+    return model_dir
+
+
+def _run_extra(intrinsic_name=None, token_prompts=False):
+    """The ``run`` step's prompt arguments."""
+    names = [intrinsic_name] if isinstance(intrinsic_name, str) else intrinsic_name
+    extra = []
+    for name in names or []:
+        extra = [*extra, "--intrinsic-name", name]
+    if token_prompts:
+        extra = [*extra, "--token-prompts"]
+    return extra
+
+
+def _generate(work_dir, model_dir, tp_size, label, run_extra, fault=None):
+    """Generate at ``tp_size`` in a fresh subprocess and return its records.
+
+    ``fault`` (see _tp_integration_worker.FAULTS) is installed while that run's
+    workers load the checkpoint, and it acts on one rank's shard, so it needs a
+    run of its own and leaves TP=1 unaffected either way.
+    """
+    tag = f"tp{tp_size}" + (f"-{fault}" if fault else "")
+    out = os.path.join(work_dir, f"{tag}.json")
+    _run_step(
+        f"generate TP={tp_size} ({label}{f', fault={fault}' if fault else ''})",
+        "run",
+        "--model-path",
+        model_dir,
+        "--tp-size",
+        str(tp_size),
+        "--output-path",
+        out,
+        *run_extra,
+        *(["--fault", fault] if fault else []),
     )
+    with open(out) as f:
+        return json.load(f)
+
+
+def _assert_same_prompts(label, records_tp1, records_tp2):
+    assert len(records_tp1) == len(records_tp2), (
+        f"[{label}] prompt count differs: tp1={len(records_tp1)} tp2={len(records_tp2)}"
+    )
+
+
+def _assert_runs_agree(label, records_tp1, records_tp2):
+    _assert_same_prompts(label, records_tp1, records_tp2)
     for i, (r1, r2) in enumerate(zip(records_tp1, records_tp2)):
         _compare_topk(label, i, r1, r2)
 
 
-def _build_and_run(
-    work_dir, build_args, label, intrinsic_name=None, token_prompts=False, fault=None
-):
-    """Build a model, generate at TP=1 and TP=2, return both runs' records.
+@pytest.fixture(scope="module")
+def rag_fake_tp1(tmp_path_factory):
+    """The fake RAG checkpoint and its TP=1 records, built and run once.
 
-    ``fault`` (see _tp_integration_worker.FAULTS) is injected into the TP=2 run
-    only; it acts on one rank's shard, so TP=1 is unaffected either way.
+    The agreement test's ``fake`` case and every sharding-bug case need the same
+    checkpoint and the same TP=1 reference: only their TP=2 run differs, so the
+    build and the TP=1 run happen once for all five instead of once each. Only
+    the TP=2 runs stay per test, because a fault is installed while a run's
+    workers load the checkpoint.
     """
-    model_dir = os.path.join(work_dir, "switch-model")
-    _run_step(f"build ({label})", *build_args, "--output-dir", model_dir)
-
-    tp1_out = os.path.join(work_dir, "tp1.json")
-    tp2_out = os.path.join(work_dir, "tp2.json")
-
-    run_extra = []
-    names = [intrinsic_name] if isinstance(intrinsic_name, str) else intrinsic_name
-    for name in names or []:
-        run_extra = [*run_extra, "--intrinsic-name", name]
-    if token_prompts:
-        run_extra = [*run_extra, "--token-prompts"]
-
-    _run_step(
-        f"generate TP=1 ({label})",
-        "run",
-        "--model-path",
-        model_dir,
-        "--tp-size",
-        "1",
-        "--output-path",
-        tp1_out,
-        *run_extra,
-    )
-    _run_step(
-        f"generate TP=2 ({label}{f', fault={fault}' if fault else ''})",
-        "run",
-        "--model-path",
-        model_dir,
-        "--tp-size",
-        "2",
-        "--output-path",
-        tp2_out,
-        *run_extra,
-        *(["--fault", fault] if fault else []),
-    )
-
-    with open(tp1_out) as f:
-        records_tp1 = json.load(f)
-    with open(tp2_out) as f:
-        records_tp2 = json.load(f)
-
-    assert len(records_tp1) == len(records_tp2), (
-        f"[{label}] prompt count differs: tp1={len(records_tp1)} tp2={len(records_tp2)}"
-    )
-    return records_tp1, records_tp2
+    work_dir = str(tmp_path_factory.mktemp("tp-rag-fake"))
+    label = "granite-4.0-micro-rag-fake"
+    model_dir = _build(work_dir, _rag_build_args(model_sources.FAKE), label)
+    run_extra = _run_extra(_ADAPTER_PROMPTS)
+    records_tp1 = _generate(work_dir, model_dir, 1, label, run_extra)
+    return work_dir, model_dir, run_extra, records_tp1
 
 
 class TestTPRealAdapters:
@@ -227,13 +246,23 @@ class TestTPRealAdapters:
     """
 
     @pytest.mark.parametrize("source", model_sources.sources())
-    def test_tp_logprobs_agree(self, tmp_path, source):
-        _build_and_compare(
-            str(tmp_path),
-            build_args=_rag_build_args(source),
-            label=f"granite-4.0-micro-rag-{source}",
-            intrinsic_name=_ADAPTER_PROMPTS,
+    def test_tp_logprobs_agree(self, request, tmp_path, source):
+        label = f"granite-4.0-micro-rag-{source}"
+        if source != model_sources.FAKE:
+            _build_and_compare(
+                str(tmp_path),
+                build_args=_rag_build_args(source),
+                label=label,
+                intrinsic_name=_ADAPTER_PROMPTS,
+            )
+            return
+        # Looked up here, not requested as an argument, so the release tier's
+        # ``real`` case does not build the fake checkpoint it never uses.
+        work_dir, model_dir, run_extra, records_tp1 = request.getfixturevalue(
+            "rag_fake_tp1"
         )
+        records_tp2 = _generate(work_dir, model_dir, 2, label, run_extra)
+        _assert_runs_agree(label, records_tp1, records_tp2)
 
 
 _BASE_NAME = "granite-4.0-micro"
@@ -307,15 +336,11 @@ class TestTPDetectsShardingBugs:
             "base_o_proj_shard",
         ],
     )
-    def test_injected_fault_is_detected(self, tmp_path, fault):
+    def test_injected_fault_is_detected(self, rag_fake_tp1, fault):
         label = f"granite-4.0-micro-rag-fake-fault-{fault}"
-        records_tp1, records_tp2 = _build_and_run(
-            str(tmp_path),
-            build_args=_rag_build_args(model_sources.FAKE),
-            label=label,
-            intrinsic_name=_ADAPTER_PROMPTS,
-            fault=fault,
-        )
+        work_dir, model_dir, run_extra, records_tp1 = rag_fake_tp1
+        records_tp2 = _generate(work_dir, model_dir, 2, label, run_extra, fault)
+        _assert_same_prompts(label, records_tp1, records_tp2)
         failures = _comparison_fails(label, records_tp1, records_tp2)
         print(f"\n  [{label}] rejected prompts: {failures}")
         assert failures, (
