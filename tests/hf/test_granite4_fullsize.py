@@ -100,20 +100,11 @@ class TestGranite4FullSize:
 
         upstream_logits, switch_logits = _run_equivalence(cfg, seq_len=8)
 
-        tol = get_tolerances(layer_types)
-        if tol is None:
-            torch.testing.assert_close(
-                switch_logits,
-                upstream_logits,
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{model_name}: mamba-only logits should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch_logits,
-                upstream_logits,
-                atol=tol[0],
-                rtol=tol[1],
-                msg=f"{model_name}: full-size logits diverge",
-            )
+        atol, rtol = get_tolerances(layer_types)
+        assert_close(
+            switch_logits,
+            upstream_logits,
+            atol=atol,
+            rtol=rtol,
+            msg=f"{model_name}: full-size logits diverge",
+        )

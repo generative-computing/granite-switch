@@ -318,8 +318,7 @@ representative case.
   `4.0-350m` in release. The CPU weight-transfer checks, in
   `tests/hf/test_granite4_mini.py`, run every variant.
 - `tests/hf/test_granite4_fullsize.py`: `4.0-350m` on PRs (4 GB of RAM, so it fits
-  the CPU CI runner, in a step of its own after the xdist run); `4.0-1b` (15 GB) and
-  `4.0-micro` (30 GB) in release.
+  the CPU CI runner); `4.0-1b` (15 GB) and `4.0-micro` (30 GB) in release.
 - `tests/vllm/test_granite4_fullsize.py`: the GPU class is release-only.
 - `tests/vllm/test_multi_adapter_equivalence.py`: a fake `granite-4.1-3b` on PRs;
   the real `4.1-3b` and `4.2-3b` (the ChatML template) in release.
