@@ -120,19 +120,59 @@ jobs:
       - run: uv sync --frozen --group dev --extra hf --extra compose
 
       - name: Run hf and composer tests
-        env:
-          # The bit-exact upstream-equivalence tests (test_granitemoe_mini.py) need
-          # MKL to give the same result for the same matmul wherever its tensors
-          # sit in memory. Without this, a test that ran earlier on the same xdist
-          # worker (full-size 4.0-350m allocates and frees ~4 GB) can shift
-          # alignment and flip the last bit of a logit.
-          MKL_CBWR: COMPATIBLE
         run: |
           # test-cpu's marker filter, minus "not slow": the slow tests here are
           # compose end-to-end runs on fake models, about a minute in parallel,
           # and this job is what covers them now. The one slow test that hits the
           # live Hub (TestRealHubMetadata) is also release, so it stays out.
-          # -s has no effect under xdist.
+          # -s has no effect under xdist. The full-size file runs in the next step.
           uv run pytest tests/hf/ tests/composer/ \
             -m "not requires_model and not gpu and not deep and not release" \
+            --ignore=tests/hf/test_granite4_fullsize.py \
             -n auto -v --tb=short
+
+      - name: Run the full-size hf test
+        run: |
+          # Its own process: on the same xdist worker it ran just before the
+          # bit-exact moe-20b cases of tests/hf/test_granitemoe_mini.py, and they
+          # failed on this runner (not on the GPU pod or macOS). See the next step.
+          uv run pytest tests/hf/test_granite4_fullsize.py \
+            -m "not requires_model and not gpu and not deep and not release" \
+            -v -s --tb=short
+
+      # TEMPORARY diagnostic, remove before merge: prints the largest moe-20b
+      # switch-vs-upstream logit difference on a fresh process, on a repeat of the
+      # same forward, and after the full-size 350m test, to tell an order effect
+      # (e.g. reading uninitialized memory) from plain runner numerics.
+      - name: "Diagnose moe-20b bit-exactness (temporary)"
+        continue-on-error: true
+        run: |
+          lscpu | grep -E "Model name|Flags" | cut -c1-200
+          uv run python - <<'EOF'
+          import torch
+          from tests.hf.test_granitemoe_mini import _make_pair, GRANITEMOE_MINI
+          from tests.hf.test_granite4_fullsize import _run_equivalence
+          from tests.shared.granite4_equivalence import GRANITE4_FULLSIZE
+
+          print("threads", torch.get_num_threads(), torch.__config__.show().splitlines()[:12])
+          INPUTS = {"short": (42, (1, 16)), "long": (123, (1, 64)), "batch": (7, (3, 16))}
+
+          def check(tag):
+              up, sw = _make_pair(GRANITEMOE_MINI["moe-20b"])
+              for name, (seed, shape) in INPUTS.items():
+                  torch.manual_seed(seed)
+                  ids = torch.randint(0, 256, shape)
+                  with torch.no_grad():
+                      u1 = up(input_ids=ids, use_cache=False).logits
+                      u2 = up(input_ids=ids, use_cache=False).logits
+                      s1 = sw(input_ids=ids, use_cache=False).logits
+                      s2 = sw(input_ids=ids, use_cache=False).logits
+                  print(f"{tag:14s} {name:5s} switch-upstream {(s1 - u1).abs().max().item():.3e}"
+                        f"  upstream-repeat {(u2 - u1).abs().max().item():.3e}"
+                        f"  switch-repeat {(s2 - s1).abs().max().item():.3e}")
+
+          check("fresh")
+          check("fresh again")
+          _run_equivalence(GRANITE4_FULLSIZE["4.0-350m"])
+          check("after 350m")
+          EOF
