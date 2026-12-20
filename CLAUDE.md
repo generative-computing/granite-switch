@@ -443,6 +443,9 @@ not to asserting. When writing or reviewing a test:
   every prompt the file needs.
 - PR runs get one representative of each expensive axis (`full` CUDA graphs,
   TP=2/PP=2, full model sizes, random seeds); the cross-product goes in `release`.
+- A test that needs two GPUs gets `MULTI_GPU` / `@multi_gpu` from
+  `tests/shared/gpus.py` (the `multi_gpu` marker plus the skip), never a
+  hand-written `device_count() < 2` skip: unmarked, it skips in a one-GPU shard.
 - Don't repeat an HF-level check under `tests/vllm/`; don't make a test that
   needs no GPU require one, and don't put one that does in `tests/unit/`.
 - CPU tests must pass under `pytest -n auto`: `tmp_path` only, no ordering.

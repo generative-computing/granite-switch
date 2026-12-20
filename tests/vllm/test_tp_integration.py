@@ -32,17 +32,16 @@ import sys
 from pathlib import Path
 
 import pytest
-import torch
 
 from tests.shared import model_sources
 from tests.shared.fake_bases import LIVE_LAYERS, TP_DIMS
+from tests.shared.gpus import MULTI_GPU
 
 _VLLM_AVAILABLE = importlib.util.find_spec("vllm") is not None
-_NUM_GPUS = torch.cuda.device_count() if torch.cuda.is_available() else 0
 
 pytestmark = [
     pytest.mark.skipif(not _VLLM_AVAILABLE, reason="requires vLLM"),
-    pytest.mark.skipif(_NUM_GPUS < 2, reason="requires at least 2 GPUs"),
+    *MULTI_GPU,
 ]
 
 WORKER = Path(__file__).parent / "_tp_integration_worker.py"

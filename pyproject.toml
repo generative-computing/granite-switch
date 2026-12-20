@@ -67,6 +67,7 @@ markers = [
     "deep: expensive code-theory tests (m=8 / 256-dim); run with: pytest -m \"deep and not release\"",
     "requires_model: needs a real model checkpoint",
     "audio: exercises the audio/ASR path; run with: pytest -m \"audio and not deep and not release\"",
+    "multi_gpu: needs two GPUs (TP=2, PP=2); add it with tests/shared/gpus.py, never by hand",
     "release: pre-release tier, real external models (e.g. the default ASR) checked against our code; run with: pytest -m \"release and not deep\"",
 ]
 

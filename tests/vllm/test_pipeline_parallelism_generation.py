@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.shared.gpus import MULTI_GPU
+
 _VLLM_AVAILABLE = importlib.util.find_spec("vllm") is not None
 _WORKER = Path(__file__).parent / "_pp_generation_worker.py"
 _REPO_ROOT = _WORKER.parents[2]
@@ -30,40 +32,12 @@ _TIMEOUT = 600
 _LOG_TAIL = 30000
 
 
-def _visible_cuda_device_count():
-    """Count visible NVIDIA GPUs without importing torch or initializing CUDA."""
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if visible is not None:
-        visible = visible.strip()
-        if not visible or visible == "-1":
-            return 0
-        return len([dev for dev in visible.split(",") if dev.strip()])
-
-    try:
-        result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=index", "--format=csv,noheader"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return 0
-
-    if result.returncode != 0:
-        return 0
-    return len([line for line in result.stdout.splitlines() if line.strip()])
-
-
 pytestmark = [
     pytest.mark.vllm,
     pytest.mark.gpu,
     pytest.mark.slow,
     pytest.mark.skipif(not _VLLM_AVAILABLE, reason="requires vLLM installed"),
-    pytest.mark.skipif(
-        _visible_cuda_device_count() < 2,
-        reason="requires at least 2 visible CUDA GPUs",
-    ),
+    *MULTI_GPU,
 ]
 
 

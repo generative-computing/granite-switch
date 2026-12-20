@@ -145,7 +145,7 @@ same reason; the release leg selects `release` and keeps only `not deep`.
 
 ## Keeping tests fast
 
-A full GPU run takes one and a half to two hours per leg, and nearly all of it is
+A full GPU run takes over an hour per leg, and nearly all of it is
 spent building checkpoints and starting vLLM engines, not asserting anything.
 A few habits keep a new test from adding to that.
 
@@ -178,6 +178,13 @@ PP=2, full model sizes and random seeds multiply the cost of everything else.
 PR runs need one representative of each; put the rest of the cross-product in
 the release tier, with the `release` marker. For randomized cases, two or three
 seeds on PRs are enough.
+
+**Mark a test that needs two GPUs.** A TP=2 or PP=2 test takes its marker and its
+skip together from `tests/shared/gpus.py`: `pytestmark = [*MULTI_GPU, ...]` for a
+file, `@multi_gpu` for one test. Don't write your own `device_count() < 2` skip.
+The `multi_gpu` marker is what lets a runner run those tests on both GPUs and
+split everything else into one-GPU shards; an unmarked two-GPU test lands in a
+one-GPU shard and silently skips.
 
 **Test each thing in one place.** A check that runs on CPU through the
 HuggingFace backend belongs in `tests/hf/` or `tests/composer/`, not repeated

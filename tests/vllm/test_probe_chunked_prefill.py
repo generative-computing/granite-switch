@@ -43,6 +43,7 @@ pytestmark = pytest.mark.skipif(
 WORKER = os.path.join(os.path.dirname(__file__), "_probe_chunked_prefill_worker.py")
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(WORKER)))
 from tests.shared import model_sources
+from tests.shared.gpus import multi_gpu
 
 _BASE_NAME = "granite-4.1-3b"
 _REAL_BASE = os.environ.get("CLS_TEST_BASE", model_sources.BASES[_BASE_NAME])
@@ -276,7 +277,7 @@ def test_sr_probe_reads_each_layer_under_replay(sr_probe_reference, mode):
     _check_sr_layer_probes(sr_probe_reference(mode), mode, 1)
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two GPUs for PP=2")
+@multi_gpu
 @pytest.mark.parametrize(
     "mode", ["eager", pytest.param("full", marks=pytest.mark.release)]
 )
