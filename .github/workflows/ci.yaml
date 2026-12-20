@@ -130,7 +130,9 @@ jobs:
           enable-cache: true
           python-version: "3.12"
 
-      - run: uv sync --frozen --group ${{ matrix.dep-group }} --extra hf --extra compose
+      # --no-default-groups: the default group pins vllm26, which conflicts with
+      # dev-latest's vLLM line (pyproject.toml [tool.uv] conflicts).
+      - run: uv sync --frozen --no-default-groups --group ${{ matrix.dep-group }} --extra hf --extra compose
 
       - name: Run hf and composer tests
         run: |
