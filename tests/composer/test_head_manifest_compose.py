@@ -14,8 +14,9 @@ The plugin is visible only through its ``granite_switch.shadow_streams`` entry p
 
 A tiny random base carries the granite-4.1-3b tokenizer, which the chat template
 needs, so the compose takes seconds. On PRs the tokenizer is the fake's
-(tests/shared/model_sources.py): its files are captured from the real one, so the
-template and special tokens are the real ones. The release tier repeats the module
+(tests/shared/model_sources.py): its tokenizer_config.json is captured from the
+real one, so the chat template and special tokens are the real ones, and "yes" and
+"no" keep their real ids. The release tier repeats the module
 with the tokenizer from the Hub.
 """
 

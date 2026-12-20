@@ -29,6 +29,8 @@ import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
+import pytest
+
 _OUTPUT_TAIL = 4000
 
 
@@ -51,7 +53,8 @@ class InnerRun:
         """Fail unless every test of these inner classes passed or was skipped.
 
         A class with no tests in the report fails too: it was renamed, removed,
-        or the subprocess died before reaching it.
+        or the subprocess died before reaching it. A class whose tests were all
+        skipped is reported as skipped, not passed.
         """
         cases = [c for name in class_names for c in self.cases.get(name, [])]
         label = ", ".join(class_names)
@@ -76,6 +79,8 @@ class InnerRun:
                 + "\n".join(lines)
                 + f"\n{self._output()}"
             )
+        if all(c.outcome == "skipped" for c in cases):
+            pytest.skip(f"{label}: every inner test skipped: {cases[0].message}")
 
     def assert_all_claimed(self, claimed):
         """Fail if the inner file has a class that no wrapper test checks."""
@@ -128,6 +133,10 @@ def run_inner_file(path, tmp_path_factory, *, timeout, extra_args=()):
                     outcome = {"failure": "failed"}.get(kind, kind)
                     message = (child.get("message") or "").splitlines()[0:1]
                     message = message[0] if message else ""
+                    if kind != "skipped" and child.text:
+                        # The traceback: with one subprocess per file, the
+                        # FAILURES section is rarely in the output tail.
+                        message += "\n" + child.text.strip()
                     break
             run.cases.setdefault(class_name, []).append(
                 _Case(case.get("name", ""), outcome, message)

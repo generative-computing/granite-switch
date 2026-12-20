@@ -247,10 +247,10 @@ pytest tests/ -m "audio and not deep and not release" -v -s --tb=short -x
 pytest tests/ -m "release and not deep" -v -s --tb=short -x
 
 # CPU suites in parallel (pytest-xdist is in the dev groups); GPU suites stay serial
-pytest tests/hf/ tests/composer/ -n auto -v --tb=short   # -s has no effect under xdist
+pytest tests/hf/ tests/composer/ -n auto --dist loadgroup -v --tb=short   # -s has no effect under xdist
 ```
 
-Every run ends with the 50 slowest tests and the 30 slowest files (gotcha 5b).
+Every run ends with its slowest tests (up to 50, of 2 s or more) and its 30 slowest files (gotcha 5b).
 
 ### vLLM Deployment
 

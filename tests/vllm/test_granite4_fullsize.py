@@ -3,7 +3,8 @@
 
 TestGranite4FullSizeEquivalence runs the GPU tests in a subprocess via
 _granite4_fullsize_tests.py. The full-size weight transfer is checked once, on
-CPU, by tests/hf/test_granite4_fullsize.py.
+CPU, by tests/hf/test_granite4_fullsize.py: 4.0-350m on every PR, the larger
+sizes in the release tier.
 
 MoE models excluded — expert weights exceed GPU memory.
 """

@@ -134,7 +134,7 @@ Without them, a run silently includes every release test and downloads real
 models. Every other `-m` in the CI workflows carries these exclusions for the
 same reason; the release leg selects `release` and keeps only `not deep`.
 
-**A few older tests predate this scheme.** Don't copy them as a template:
+**One older test predates this scheme.** Don't copy it as a template:
 
 - `TestShadowResidualHistoryAdaptersTokenIds` in `tests/composer/test_chat_template.py`
   fetches the real Granite tokenizers from the Hub, with no `release` marker, and
@@ -146,10 +146,10 @@ A full GPU run takes over an hour per leg, and nearly all of it is
 spent building checkpoints and starting vLLM engines, not asserting anything.
 A few habits keep a new test from adding to that.
 
-**Look at what your test costs.** Every pytest run ends with two tables: the 50
-slowest tests (`--durations`, from `addopts`) and the 30 slowest files, each with
-its share of the run (`tests/conftest.py`). The GPU run's log has both, and so
-does `pytest -s` locally. If a new test or file shows up there, say so in the PR,
+**Look at what your test costs.** Every pytest run ends with two tables: its
+slowest tests, up to 50 of 2 seconds or more (`--durations`, from `addopts`), and
+its 30 slowest files, each with its share of the run (`tests/conftest.py`). The
+GPU run's log has both, and so does any local run. If a new test or file shows up there, say so in the PR,
 with the time.
 
 **Build an expensive thing once and share it.** When several tests use the same

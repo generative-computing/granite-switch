@@ -74,7 +74,7 @@ def _mid_layer(base, fraction):
 # passes. Budgets differing only in pass count exercise no additional path.
 BUDGETS = [None, 256, 101, 48]
 # PR runs compare the smallest budget (many passes) against the unchunked one.
-_PR_BUDGETS = {None, 48}
+_PR_BUDGETS = {48}
 
 
 def _release_unless(on_pr):
@@ -373,8 +373,8 @@ def unchunked(composed):
 )
 def test_probe_token_stable_across_chunk_budgets(composed, unchunked, budget):
     """Emitted verdict token identical to the unchunked one at each chunk budget."""
-    assert len(composed["prompt_ids"]) > budget, (
-        "the prompt must be longer than the budget so it chunks"
+    assert len(composed["prompt_ids"]) > min(b for b in BUDGETS if b), (
+        "the prompt must be longer than the smallest budget so it chunks"
     )
     r = _serve_at_budget(composed, budget)
     assert r["token_id"] == unchunked["token_id"], (

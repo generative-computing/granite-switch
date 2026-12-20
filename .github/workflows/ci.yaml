@@ -64,7 +64,7 @@ jobs:
 
       - name: Run CPU tests
         run: |
-          # CI runs only tests/unit/ — the fast, self-contained CPU set.
+          # This job runs only tests/unit/ — the fast, self-contained CPU set.
           # The marker filter still applies: tests that download/compose real
           # models (requires_model), need CUDA (gpu), hit the network / take
           # long (slow), or are the expensive code-theory suite (deep) are
@@ -96,17 +96,30 @@ jobs:
   # the Actions CPU-minutes quota; Actions bills a runner's wall time, so four
   # workers on the runner's four cores cut the minutes as well as the wait
   # (about 3 min locally with -n 4). One Python version: these suites test our
-  # code against transformers, not the interpreter, and tests/unit/ already
-  # covers both versions.
+  # code against transformers and torch, not the interpreter, and tests/unit/
+  # already covers both versions. Both dependency groups, though: `dev` and
+  # `dev-latest` pin different torch lines, the two the GPU legs test.
   #
   # Nothing in these two directories is left out except by marker: the release
   # tier (real models; full-size 4.0-1b and 4.0-micro, which need more RAM than a
-  # runner's 16 GB) and requires_model run on the GPU cluster. Every selected test
-  # passes with the Hub offline and an empty HF cache, measured.
+  # runner's 16 GB) and requires_model run on the GPU cluster. One selected test
+  # reaches the Hub, TestShadowResidualHistoryAdaptersTokenIds in
+  # tests/composer/test_chat_template.py, and skips when it can't; every other
+  # one passes with the Hub offline and an empty HF cache, measured.
+  #
+  # THE JOB ID IS A CONTRACT WITH THE GPU RUNNER. The cluster's runner looks for
+  # `test-cpu-hf-composer:` in the tested commit's ci.yaml, and drops tests/hf/
+  # and tests/composer/ from its GPU run only when it finds it. Renaming the job
+  # puts them back on the GPUs; removing it without telling the runner drops
+  # them from every PR run.
   test-cpu-hf-composer:
-    name: CPU Tests (hf + composer)
+    name: CPU Tests (hf + composer, ${{ matrix.dep-group }})
     needs: pre-commit
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dep-group: ["dev", "dev-latest"]
     steps:
       - uses: actions/checkout@v4
 
@@ -117,7 +130,7 @@ jobs:
           enable-cache: true
           python-version: "3.12"
 
-      - run: uv sync --frozen --group dev --extra hf --extra compose
+      - run: uv sync --frozen --group ${{ matrix.dep-group }} --extra hf --extra compose
 
       - name: Run hf and composer tests
         run: |
@@ -125,7 +138,9 @@ jobs:
           # compose end-to-end runs on fake models, about a minute in parallel,
           # and this job is what covers them now. The one slow test that hits the
           # live Hub (TestRealHubMetadata) is also release, so it stays out.
-          # -s has no effect under xdist.
+          # --dist loadgroup keeps each xdist_group (a module-scoped compose
+          # shared by its tests) on one worker, so it is built once, not once
+          # per worker. -s has no effect under xdist.
           uv run pytest tests/hf/ tests/composer/ \
             -m "not requires_model and not gpu and not deep and not release" \
-            -n auto -v --tb=short
+            -n auto --dist loadgroup -v --tb=short
