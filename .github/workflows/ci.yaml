@@ -89,6 +89,7 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
+          flags: unit
           fail_ci_if_error: false
 
   # tests/hf/ and tests/composer/ on CPU, with pytest-xdist. They used to run
@@ -145,4 +146,16 @@ jobs:
           # per worker. -s has no effect under xdist.
           uv run pytest tests/hf/ tests/composer/ \
             -m "not requires_model and not gpu and not deep and not release" \
-            -n auto --dist loadgroup -v --tb=short
+            -n auto --dist loadgroup -v --tb=short \
+            --cov=granite_switch --cov-report=xml
+
+      # Codecov merges this upload with test-cpu's for the same commit. Not a
+      # gate, for the reason on test-cpu's upload step.
+      - name: Upload coverage
+        uses: codecov/codecov-action@v5
+        continue-on-error: true
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: hf-composer-${{ matrix.dep-group }}
+          fail_ci_if_error: false

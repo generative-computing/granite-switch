@@ -147,16 +147,13 @@ conflicts = [
 
 [tool.coverage.run]
 source = ["granite_switch"]
-# CI's coverage run executes only tests/unit/ (the CPU-safe set — see docs/CICD.md).
-# The subpackages below are structurally untestable there: they need a GPU, real model
-# checkpoints, or deps CI doesn't install (vLLM/tutorials). Their coverage is measured on
-# the GPU cluster, not here. Omitting them keeps the CI coverage number meaningful — it
-# reports "of the code the unit suite is responsible for, how much is covered" — instead of
-# being diluted to ~1% by thousands of unreachable GPU-only lines.
+# CI measures coverage on CPU: tests/unit/ in test-cpu, tests/hf/ and tests/composer/
+# in test-cpu-hf-composer (see docs/CICD.md). The paths below are untestable there:
+# they need a GPU or deps CI doesn't install (vLLM/tutorials). Omitting them keeps the
+# CI number about the code CI is responsible for, instead of diluting it with
+# thousands of unreachable GPU-only lines.
 omit = [
-    "*/granite_switch/hf/*",
     "*/granite_switch/vllm/*",
-    "*/granite_switch/composer/*",
     "*/granite_switch/tutorials/*",
     # The probe head type's vLLM module: its forward needs CUDA (torch.mm with
     # out_dtype has no CPU kernel), so like vllm/* it is covered on GPU.
