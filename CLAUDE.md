@@ -425,8 +425,7 @@ tokenizer is byte-level). A `-m` on the command line **replaces** `addopts`'s
 `and not deep and not release` back, or the run silently includes the whole release
 tier. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md#tests-that-need-a-model), the
 design in [docs/CICD.md](docs/CICD.md#release-test-tier). Older tests
-that predate this, listed in CONTRIBUTING.md, are not templates: don't copy
-`test_conversation_concurrency.py` (gated on `GRANITE_SWITCH_E2E_MODELS`) or the
+that predate this, listed in CONTRIBUTING.md, are not templates: don't copy the
 real-tokenizer fetch in
 `test_chat_template.py::TestShadowResidualHistoryAdaptersTokenIds`.
 

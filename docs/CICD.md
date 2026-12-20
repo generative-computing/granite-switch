@@ -242,9 +242,7 @@ While in pre-1.0, increment `MINOR` for new features and `PATCH` for bug fixes. 
 
 **PR runs download no real model** (with the few older exceptions below). A test that needs a Granite base or an
 adapter library runs twice: once on a fake on every PR run, and once on the real
-model in the release tier, marked `release`. (A few older tests predate this scheme: `tests/integration/test_conversation_concurrency.py`,
-gated on `GRANITE_SWITCH_E2E_MODELS=1`, serves a pre-composed checkpoint from
-`GRANITE_SWITCH_CONV_DIR`; `TestShadowResidualHistoryAdaptersTokenIds` in
+model in the release tier, marked `release`. (A few older tests predate this scheme: `TestShadowResidualHistoryAdaptersTokenIds` in
 `tests/composer/test_chat_template.py` fetches the real Granite tokenizers without a
 `release` marker. See
 [CONTRIBUTING.md](../CONTRIBUTING.md#tests-that-need-a-model).) Release tests are excluded from every other scope (`addopts`
@@ -308,8 +306,6 @@ behind its Hub repo.
   `tests/integration/test_multi_switch_alora_cache.py`,
   `tests/integration/test_conversation_prefix_cache.py` and
   `tests/vllm/test_pipeline_parallelism_equivalence.py` (2 GPUs).
-  `tests/integration/test_conversation_concurrency.py` stays out: it never
-  composes a checkpoint and needs one pre-built at `GRANITE_SWITCH_CONV_DIR`.
 
 **The rest of a breadth matrix** is release-only too: PR runs keep one
 representative case.

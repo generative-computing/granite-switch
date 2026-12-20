@@ -70,7 +70,7 @@ FAULTS = {
 #: Written to a directory put on PYTHONPATH, so it runs at interpreter start in
 #: every process -- vLLM's TP worker processes are spawned, not forked, and
 #: would not inherit a patch applied here. Mirrors the trace hooks in
-#: tests/integration/_conversation_concurrency_worker.py.
+#: tests/integration/_conversation_prefix_cache_worker.py.
 _FAULT_SITECUSTOMIZE = r"""
 import os
 
