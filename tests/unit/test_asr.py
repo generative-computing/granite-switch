@@ -792,6 +792,14 @@ class TestExclusiveProcessDetection:
     it, so a torch.cuda probe in the driver would be the very fault we avoid.
     """
 
+    @pytest.fixture(autouse=True)
+    def _all_gpus_visible(self, monkeypatch):
+        # The mocked nvidia-smi output is the whole machine; the function only
+        # considers CUDA_VISIBLE_DEVICES. Start every test with no restriction, so
+        # the runner's own (tests/conftest.py pins each xdist worker to one GPU,
+        # e.g. "1") cannot hide the mocked GPU 0. Tests that need one set it.
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
     def test_exclusive_mode_detected(self):
         with mock.patch.object(asr.subprocess, "run", _smi("0, Exclusive_Process\n")):
             assert asr.gpu_is_exclusive_process() is True

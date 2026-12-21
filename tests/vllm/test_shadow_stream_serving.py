@@ -27,6 +27,8 @@ import sys
 import pytest
 import torch
 
+from tests.shared.gpus import multi_gpu
+
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(),
     reason="vLLM shadow stream serving test requires a GPU",
@@ -169,7 +171,7 @@ def test_shadow_streams_checkpoint_serves_every_head(
     _check(_serve(composed, plugin_site, tmp_path, mode), composed)
 
 
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="requires two GPUs")
+@multi_gpu
 @pytest.mark.parametrize("tp,pp", [(2, 1), (1, 2)], ids=["tp2", "pp2"])
 @pytest.mark.parametrize("mode", ["eager", "full"])
 def test_shadow_streams_checkpoint_on_two_gpus(

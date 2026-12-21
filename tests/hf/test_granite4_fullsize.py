@@ -72,50 +72,39 @@ def _run_equivalence(cfg_dict, *, seq_len=8):
 
 _MODEL_NAMES = sorted(GRANITE4_FULLSIZE.keys())
 
+# PR runs keep the smallest size, which still checks real dimensions and real
+# multipliers; the release tier runs the rest, which add only scale (as on the vLLM
+# side, tests/vllm/test_granite4_fullsize.py). Measured peak RAM: 4.0 GB for 350m,
+# 15.1 GB for 1b, 29.7 GB for micro. The PR case has to fit a GitHub runner (16 GB),
+# where the CPU CI job runs this file.
+_PR_MODEL = "4.0-350m"
+_MODEL_PARAMS = [
+    pytest.param(name, marks=() if name == _PR_MODEL else pytest.mark.release)
+    for name in _MODEL_NAMES
+]
+
 
 class TestGranite4FullSize:
     """Full-size equivalence: GraniteSwitch sans LoRA == upstream GraniteMoeHybrid."""
 
-    @pytest.mark.parametrize("model_name", _MODEL_NAMES)
-    def test_weight_transfer(self, model_name):
-        """All switch parameters can be populated from upstream weights."""
-        cfg = GRANITE4_FULLSIZE[model_name]
-
-        torch.manual_seed(0)
-        upstream = GraniteMoeHybridForCausalLM(GraniteMoeHybridConfig(**cfg)).eval()
-        upstream_sd = upstream.state_dict()
-        del upstream
-        gc.collect()
-
-        switch = GraniteSwitchForCausalLM(
-            GraniteSwitchConfig(**cfg, num_adapters=0)
-        ).eval()
-        transfer_weights_strict(upstream_sd, switch.state_dict())
-        del switch, upstream_sd
-        gc.collect()
-
-    @pytest.mark.parametrize("model_name", _MODEL_NAMES)
+    @pytest.mark.parametrize("model_name", _MODEL_PARAMS)
     def test_logits_match(self, model_name):
-        """Logits match on short sequence at full model dimensions."""
+        """Logits match on short sequence at full model dimensions.
+
+        The weight transfer is strict (``transfer_weights_strict``), so this also
+        fails if any switch parameter is left unpopulated. It used to be a separate
+        test that built both full-size models a second time, for the same check.
+        """
         cfg = GRANITE4_FULLSIZE[model_name]
         layer_types = cfg.get("layer_types", [])
 
         upstream_logits, switch_logits = _run_equivalence(cfg, seq_len=8)
 
-        tol = get_tolerances(layer_types)
-        if tol is None:
-            torch.testing.assert_close(
-                switch_logits,
-                upstream_logits,
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{model_name}: mamba-only logits should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch_logits,
-                upstream_logits,
-                atol=tol[0],
-                rtol=tol[1],
-                msg=f"{model_name}: full-size logits diverge",
-            )
+        atol, rtol = get_tolerances(layer_types)
+        assert_close(
+            switch_logits,
+            upstream_logits,
+            atol=atol,
+            rtol=rtol,
+            msg=f"{model_name}: full-size logits diverge",
+        )

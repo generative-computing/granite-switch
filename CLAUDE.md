@@ -245,7 +245,12 @@ pytest tests/ -m "audio and not deep and not release" -v -s --tb=short -x
 
 # The release tier (real models from the Hub) only; same filter as /gpu-test-release
 pytest tests/ -m "release and not deep" -v -s --tb=short -x
+
+# CPU suites in parallel (pytest-xdist is in the dev groups); GPU suites stay serial
+pytest tests/hf/ tests/composer/ -n auto --dist loadfile -v --tb=short   # -s has no effect under xdist
 ```
+
+Every run ends with its slowest tests (up to 50, of 2 s or more) and its 30 slowest files (gotcha 5b).
 
 ### vLLM Deployment
 
@@ -421,8 +426,32 @@ tokenizer is byte-level). A `-m` on the command line **replaces** `addopts`'s
 tier. The rules are in [CONTRIBUTING.md](CONTRIBUTING.md#tests-that-need-a-model), the
 design in [docs/CICD.md](docs/CICD.md#release-test-tier). Older tests
 that predate this, listed in CONTRIBUTING.md, are not templates: don't copy the
-real-tokenizer fetches in `test_head_manifest_compose.py` and
+real-tokenizer fetch in
 `test_chat_template.py::TestShadowResidualHistoryAdaptersTokenIds`.
+
+### 5b. A New Test Must Not Rebuild, Re-Start or Repeat What It Can Share
+
+GPU time goes to building checkpoints and starting processes and vLLM engines,
+not to asserting. When writing or reviewing a test:
+
+- Several tests that use the same checkpoint, engine run or reference output get
+  it from one `scope="module"` or `"class"` fixture built under
+  `tmp_path_factory` (e.g. `rag_fake_tp1` in `tests/vllm/test_tp_integration.py`).
+- One worker subprocess per inner test file, not per class or test
+  (`tests/shared/inner_suite.py`); one vLLM engine per configuration, serving
+  every prompt the file needs.
+- PR runs get one representative of each expensive axis (`full` CUDA graphs,
+  TP=2/PP=2, full model sizes, random seeds); the cross-product goes in `release`.
+- A test that needs two GPUs gets `MULTI_GPU` / `@multi_gpu` from
+  `tests/shared/gpus.py` (the `multi_gpu` marker plus the skip), never a
+  hand-written `device_count() < 2` skip: unmarked, it skips in a one-GPU shard.
+- Don't repeat an HF-level check under `tests/vllm/`; don't make a test that
+  needs no GPU require one, and don't put one that does in `tests/unit/`.
+- CPU tests must pass under `pytest -n auto`: `tmp_path` only, no ordering.
+
+Check the cost in the run's "slowest 50 durations" and "slowest 30 files" tables
+(`pyproject.toml` addopts, `tests/conftest.py`). The rules and the reasons are in
+[CONTRIBUTING.md](CONTRIBUTING.md#keeping-tests-fast).
 
 ### 6. HF Attention Backends and Causal Masking
 

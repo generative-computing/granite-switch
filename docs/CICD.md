@@ -81,7 +81,8 @@ Three workflows run automatically when a PR is opened against `main` or a commit
 
 **Jobs:**
 1. `pre-commit` — runs `uvx pre-commit run --all-files`, executing the **exact same hooks** as the local pre-commit stage, pinned to the same versions in `.pre-commit-config.yaml`. This is the single source of truth: CI and local pre-commit can never drift, and any hook added or bumped in the config applies in CI automatically with no workflow edits. It covers ruff-format + ruff, `check-toml` / `check-yaml`, `validate-links` (broken local links / stale labels / broken first-party imports), `check-liquid-syntax` (Liquid delimiters in `docs/` pages), `check-headers` (SPDX), the hygiene hooks (`end-of-file-fixer`, `trailing-whitespace`, `mixed-line-ending`, `check-merge-conflict`, `check-added-large-files`, `check-case-conflict`), `nbstripout`, and `uv-lock`. All are **blocking**: the tree is clean (see [Ruff rollout](#ruff-rollout-format-first-then-enforce)), so any new violation fails the build. Auto-fixing hooks (ruff, `end-of-file-fixer`, `check-headers`, `uv-lock`) modify files when something is wrong; pre-commit then reports failure and prints the diff (`--show-diff-on-failure`), telling the contributor to run pre-commit locally and re-commit. The DCO hooks (`add-signoff`, `check-dco`) run at the `prepare-commit-msg` / `commit-msg` stages, which `pre-commit run --all-files` does **not** execute — they are covered by `dco.yaml` instead. Hook environments are cached (`~/.cache/pre-commit`, keyed on the config file) so they don't reinstall every run.
-2. `test-cpu` (needs `pre-commit`) — runs `tests/unit/` on Python 3.11 and 3.12 in parallel, filtered with `-m "not requires_model and not gpu and not slow and not deep and not release"`. This is the **CI-safe set**: within `tests/unit/`, tests that download/compose real models (`requires_model`), need CUDA (`gpu`), hit the network or run long (`slow`), or are the expensive code-theory suite (`deep`) are still **excluded** by the marker filter. `tests/composer/` and `tests/hf/` are **not run in CI at all**: even filtered, they are heavy enough to exhaust the GitHub Actions CPU-minutes quota and get killed mid-run. All coverage beyond the unit suite — composer, HF, vLLM, and integration — runs on the GPU cluster instead (see [Manual: GPU Tests](#manual-gpu-tests))
+2. `test-cpu` (needs `pre-commit`) — runs `tests/unit/` on Python 3.11 and 3.12 in parallel, filtered with `-m "not requires_model and not gpu and not slow and not deep and not release"`. This is the **CI-safe set**: within `tests/unit/`, tests that download/compose real models (`requires_model`), need CUDA (`gpu`), hit the network or run long (`slow`), or are the expensive code-theory suite (`deep`) are still **excluded** by the marker filter. `tests/composer/` and `tests/hf/` run in the next job.
+3. `test-cpu-hf-composer` (needs `pre-commit`) — runs `tests/hf/` and `tests/composer/` on Python 3.12 under both dependency groups (`dev` and `dev-latest`, the two torch lines the GPU legs test), with pytest-xdist (`-n auto --dist loadfile`, so each file's shared fixtures are built once), filtered with `-m "not requires_model and not gpu and not deep and not release"`: the same denylist minus `not slow`, since the slow tests there are compose end-to-end runs on fake models. Run serially they exhausted the Actions CPU-minutes quota; Actions bills a runner's wall time, so four workers cut the minutes too (11–14 min per run on GitHub, coverage included). What it leaves out, `requires_model` and the release tier, runs on the GPU cluster with vLLM and integration (see [Manual: GPU Tests](#manual-gpu-tests)). The GPU runner drops `tests/hf/` and `tests/composer/` from its run only when the tested commit's `ci.yaml` has a job with this id, so the id must not change.
 
 Coverage is uploaded to [Codecov](https://codecov.io) after each test run (see [Coverage](#coverage) below).
 
@@ -134,6 +135,8 @@ Quote Jinja without its delimiters, or wrap the passage in Liquid's `raw` / `end
 
 GPU tests (`tests/vllm/`, `tests/integration/`) cannot run on GitHub-hosted runners. They are triggered manually by repository admins via the `gpu-tests.yaml` workflow.
 
+**On two GPUs** (the `multi` suite) the runner first runs the tests marked `multi_gpu`, which need both GPUs, then splits the rest between the two GPUs, one pytest-xdist worker per GPU (`tests/shared/gpus.py`, `tests/conftest.py`).
+
 **Trigger:** `workflow_dispatch` — only users with write access to the repo can trigger this from the GitHub UI (`Actions` → `GPU Tests` → `Run workflow`).
 
 **Current state:** The workflow is scaffolded but inert until a [self-hosted runner](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners) with the `gpu` label is registered on a machine inside the IBM network. No code changes are needed when the runner is set up — just register it.
@@ -145,9 +148,9 @@ make test-gpu        # vllm + integration tests
 make test-gpu-full   # + regression suite
 ```
 
-The `composer` and `hf` suites are CPU-runnable but too heavy for the GitHub
-Actions quota, so they are excluded from CI (only `tests/unit/` runs there). Run
-them manually on a machine with adequate RAM/disk — locally or on the cluster:
+The `composer` and `hf` suites run in CI in parallel (`test-cpu-hf-composer`).
+To run them locally, use pytest-xdist (`pytest tests/hf/ tests/composer/ -n auto --dist loadfile`)
+or:
 
 ```bash
 make test-cpu        # unit + composer + hf
@@ -184,16 +187,19 @@ as the GPU test workflow is: edit them there.
 
 ## Coverage
 
-CI runs tests with `pytest-cov` and uploads `coverage.xml` to [Codecov](https://codecov.io). Codecov posts a per-PR diff comment showing which lines added in the PR are covered.
+CI runs tests with `pytest-cov` and uploads `coverage.xml` to [Codecov](https://codecov.io) from
+both CPU jobs: `test-cpu` (`tests/unit/`, flag `unit`) and each `test-cpu-hf-composer` leg
+(`tests/hf/` and `tests/composer/`, flags `hf-composer-dev` and `hf-composer-dev-latest`). Codecov
+merges the uploads for a commit and posts a per-PR diff comment showing which lines added in the
+PR are covered.
 
 **Coverage is scoped** in `pyproject.toml` under `[tool.coverage.run]`: `source = ["granite_switch"]`
-with the `hf`, `vllm`, `composer`, and `tutorials` subpackages **omitted**, and the probe head
-type's vLLM module (`shadow_streams/types/probe/vllm_head.py`), whose forward needs CUDA. Those need a GPU, real
-model checkpoints, or dependencies CI doesn't install, and are covered on the GPU cluster instead
-(see [Manual: GPU Tests](#manual-gpu-tests)). The rest of `shadow_streams/` is backend-free and tested
-in `tests/unit/`. Without the omit list the CI number would be diluted
-to ~1% by thousands of lines the unit suite can never reach; with it, the reported percentage
-reflects only the code the unit suite is actually responsible for.
+with the `vllm` and `tutorials` subpackages **omitted**, and the probe head type's vLLM module
+(`shadow_streams/types/probe/vllm_head.py`), whose forward needs CUDA. Those need a GPU or
+dependencies CI doesn't install, and are covered on the GPU cluster instead
+(see [Manual: GPU Tests](#manual-gpu-tests)). Without the omit list the CI number would be diluted
+by thousands of lines no CPU job can reach; with it, the reported percentage reflects only the
+code the CPU jobs are responsible for.
 
 **One-time setup (repo admin):**
 1. Sign up at [codecov.io](https://codecov.io) and link the repository
@@ -241,9 +247,9 @@ While in pre-1.0, increment `MINOR` for new features and `PATCH` for bug fixes. 
 
 **PR runs download no real model** (with the few older exceptions below). A test that needs a Granite base or an
 adapter library runs twice: once on a fake on every PR run, and once on the real
-model in the release tier, marked `release`. (A few older tests predate this scheme: `tests/composer/test_head_manifest_compose.py` and
-`TestShadowResidualHistoryAdaptersTokenIds` in `tests/composer/test_chat_template.py`
-fetch the real Granite tokenizers without a `release` marker. See
+model in the release tier, marked `release`. (A few older tests predate this scheme: `TestShadowResidualHistoryAdaptersTokenIds` in
+`tests/composer/test_chat_template.py` fetches the real Granite tokenizers without a
+`release` marker. See
 [CONTRIBUTING.md](../CONTRIBUTING.md#tests-that-need-a-model).) Release tests are excluded from every other scope (`addopts`
 and each `-m` filter carry `not release`, because a `-m` on the command line
 replaces `addopts` instead of adding to it) and run with the
@@ -310,7 +316,10 @@ behind its Hub repo.
 representative case.
 
 - `tests/vllm/test_granite4_mini.py`: vLLM classes on `4.0-micro`; `4.0-1b` and
-  `4.0-350m` in release. The CPU weight-transfer classes run every variant.
+  `4.0-350m` in release. The CPU weight-transfer checks, in
+  `tests/hf/test_granite4_mini.py`, run every variant.
+- `tests/hf/test_granite4_fullsize.py`: `4.0-350m` on PRs (4 GB of RAM, so it fits
+  the CPU CI runner); `4.0-1b` (15 GB) and `4.0-micro` (30 GB) in release.
 - `tests/vllm/test_granite4_fullsize.py`: the GPU class is release-only.
 - `tests/vllm/test_multi_adapter_equivalence.py`: a fake `granite-4.1-3b` on PRs;
   the real `4.1-3b` and `4.2-3b` (the ChatML template) in release.

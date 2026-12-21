@@ -169,7 +169,8 @@ def augment_cfg_with_adapters(cfg_dict, num_adapters=2, rank=8):
 
     # Reserve the switch cache slots. MultiSwitch (the only engine) owns 2 slots
     # (counting + memory), so +2 keeps every base decoder layer -- these callers
-    # pass no control tokens, so the skinned model stays bit-exact with upstream.
+    # pass no control tokens, so the skinned model matches upstream within
+    # get_tolerances()' no-adapter bound (not bit-exact: fused projections).
     # The switch is attention-only; DynamicCache derives the per-layer layout
     # from num_hidden_layers, so no layer_types is threaded through.
     cfg["num_hidden_layers"] = cfg["num_hidden_layers"] + 2

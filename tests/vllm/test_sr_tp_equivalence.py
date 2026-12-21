@@ -42,22 +42,18 @@ from pathlib import Path
 
 import pytest
 
+from tests.shared.gpus import MULTI_GPU, visible_gpu_count
 from tests.shared.logit_metrics import jaccard as _jaccard
 from tests.shared.logit_metrics import jsd_bits as _jsd_bits
 from tests.shared.logit_metrics import topk_ids as _topk_ids
 
-try:
-    import torch
-
-    _NUM_GPUS = torch.cuda.device_count() if torch.cuda.is_available() else 0
-except Exception:
-    _NUM_GPUS = 0
+_NUM_GPUS = visible_gpu_count()
 _VLLM_AVAILABLE = importlib.util.find_spec("vllm") is not None
 
 pytestmark = [
     pytest.mark.gpu,
     pytest.mark.skipif(not _VLLM_AVAILABLE, reason="requires vLLM"),
-    pytest.mark.skipif(_NUM_GPUS < 2, reason="requires at least 2 GPUs"),
+    *MULTI_GPU,
 ]
 
 COMPOSED = os.environ.get("SR_COMPOSED_DIR", "")

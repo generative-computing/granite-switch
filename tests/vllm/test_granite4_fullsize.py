@@ -1,67 +1,22 @@
 # SPDX-License-Identifier: Apache-2.0
 """Full-size Granite 4 family equivalence tests with random weights (vLLM).
 
-Split into:
-- TestGranite4FullSizeWeightTransfer: HF-level CPU-only weight transfer (in-process)
-- TestGranite4FullSizeEquivalence: GPU tests in subprocess via _granite4_fullsize_tests.py
+TestGranite4FullSizeEquivalence runs the GPU tests in a subprocess via
+_granite4_fullsize_tests.py. The full-size weight transfer is checked once, on
+CPU, by tests/hf/test_granite4_fullsize.py: 4.0-350m on every PR, the larger
+sizes in the release tier.
 
 MoE models excluded — expert weights exceed GPU memory.
 """
 
-import gc
 import importlib.util
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-import torch
-from transformers.models.granitemoehybrid.configuration_granitemoehybrid import (
-    GraniteMoeHybridConfig,
-)
-from transformers.models.granitemoehybrid.modeling_granitemoehybrid import (
-    GraniteMoeHybridForCausalLM,
-)
-
-from granite_switch.config import GraniteSwitchConfig
-from granite_switch.hf import GraniteSwitchForCausalLM
-from tests.shared.granite4_equivalence import (
-    GRANITE4_FULLSIZE,
-    transfer_weights_strict,
-)
 
 _VLLM_AVAILABLE = importlib.util.find_spec("vllm") is not None
-
-_MODEL_NAMES = sorted(GRANITE4_FULLSIZE.keys())
-
-
-# ── Weight transfer tests (HF-level, no vLLM) ────────────────────
-
-
-class TestGranite4FullSizeWeightTransfer:
-    """HF-level weight transfer at full model dimensions.
-
-    CPU-only — no vLLM or CUDA required.
-    """
-
-    @pytest.mark.parametrize("model_name", _MODEL_NAMES)
-    def test_weight_transfer(self, model_name):
-        cfg = GRANITE4_FULLSIZE[model_name]
-
-        torch.manual_seed(0)
-        upstream = GraniteMoeHybridForCausalLM(GraniteMoeHybridConfig(**cfg)).eval()
-        upstream_sd = upstream.state_dict()
-        del upstream
-        gc.collect()
-
-        switch = GraniteSwitchForCausalLM(
-            GraniteSwitchConfig(**cfg, num_adapters=0)
-        ).eval()
-
-        transfer_weights_strict(upstream_sd, switch.state_dict())
-
-        del switch, upstream_sd
-        gc.collect()
 
 
 # ── GPU test class wrappers (subprocess) ──────────────────────────

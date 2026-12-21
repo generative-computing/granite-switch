@@ -131,13 +131,13 @@ class TestGranite4FamilyEquivalence:
 
         # ULP-equivalent, not bit-exact: the inert switch runs its projections
         # through the fused SWITCH kernel, whose reduction order differs from
-        # vLLM's native linear (see get_tolerances). tol is never None now.
-        tol = get_tolerances(layer_types, long_sequence=False)
+        # vLLM's native linear (see get_tolerances).
+        atol, rtol = get_tolerances(layer_types, long_sequence=False)
         assert_close(
             switch,
             upstream,
-            atol=tol[0],
-            rtol=tol[1],
+            atol=atol,
+            rtol=rtol,
             msg=f"{model_name}: short sequence logprobs diverge",
         )
 
@@ -147,12 +147,12 @@ class TestGranite4FamilyEquivalence:
         upstream, switch = _pair(scored, "family_long", "switch")
 
         # ULP-equivalent, not bit-exact (see get_tolerances / test_logits_short).
-        tol = get_tolerances(layer_types, long_sequence=True)
+        atol, rtol = get_tolerances(layer_types, long_sequence=True)
         assert_close(
             switch,
             upstream,
-            atol=tol[0],
-            rtol=tol[1],
+            atol=atol,
+            rtol=rtol,
             msg=f"{model_name}: long sequence logprobs diverge",
         )
 
@@ -169,12 +169,12 @@ class TestZeroAdapterNoHiding:
         # not bit-exact: the fused SWITCH kernel reduces in a different order than
         # the GraniteMoeHybrid reference's native linear on the same transferred
         # weights (~1 bf16 ULP; see get_tolerances).
-        tol = get_tolerances(layer_types, has_kv_hidden=False)
+        atol, rtol = get_tolerances(layer_types, has_kv_hidden=False)
         assert_close(
             switch,
             upstream,
-            atol=tol[0],
-            rtol=tol[1],
+            atol=atol,
+            rtol=rtol,
             msg=f"{model_name}: inert switch (no control token) logprobs diverge",
         )
 
@@ -195,25 +195,16 @@ class TestZeroAdapterEquivalence:
         input_ids = make_active_adapter_input(1, seq_len, seed=42)
         visible = get_visible_mask(input_ids)[0, :-1]
 
-        tol = get_tolerances(
+        atol, rtol = get_tolerances(
             layer_types, long_sequence=long_sequence, has_kv_hidden=True
         )
-        if tol is None:
-            torch.testing.assert_close(
-                switch[visible],
-                upstream[visible],
-                atol=0.0,
-                rtol=0.0,
-                msg=f"{model_name}: logprobs should be bit-exact",
-            )
-        else:
-            assert_close(
-                switch[visible],
-                upstream[visible],
-                atol=tol[0],
-                rtol=tol[1],
-                msg=(
-                    f"{model_name}: {'long' if long_sequence else 'short'} "
-                    "sequence logprobs diverge (zero-adapter)"
-                ),
-            )
+        assert_close(
+            switch[visible],
+            upstream[visible],
+            atol=atol,
+            rtol=rtol,
+            msg=(
+                f"{model_name}: {'long' if long_sequence else 'short'} "
+                "sequence logprobs diverge (zero-adapter)"
+            ),
+        )

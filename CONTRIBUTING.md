@@ -134,12 +134,65 @@ Without them, a run silently includes every release test and downloads real
 models. Every other `-m` in the CI workflows carries these exclusions for the
 same reason; the release leg selects `release` and keeps only `not deep`.
 
-**A few older tests predate this scheme.** Don't copy them as a template:
+**One older test predates this scheme.** Don't copy it as a template:
 
-- `tests/composer/test_head_manifest_compose.py` (marked `requires_model`) and
-  `TestShadowResidualHistoryAdaptersTokenIds` in `tests/composer/test_chat_template.py`
-  fetch the real Granite tokenizers from the Hub, with no `release` marker; the
-  latter skips when the fetch fails.
+- `TestShadowResidualHistoryAdaptersTokenIds` in `tests/composer/test_chat_template.py`
+  fetches the real Granite tokenizers from the Hub, with no `release` marker, and
+  skips when the fetch fails.
+
+## Keeping tests fast
+
+A full GPU run takes over an hour per leg, and nearly all of it is
+spent building checkpoints and starting vLLM engines, not asserting anything.
+A few habits keep a new test from adding to that.
+
+**Look at what your test costs.** Every pytest run ends with two tables: its
+slowest tests, up to 50 of 2 seconds or more (`--durations`, from `addopts`), and
+its 30 slowest files, each with its share of the run (`tests/conftest.py`). The
+GPU run's log has both, and so does any local run. If a new test or file shows up there, say so in the PR,
+with the time.
+
+**Build an expensive thing once and share it.** When several tests use the same
+composed checkpoint, engine run or reference output, make it a `scope="module"`
+(or `"class"`) fixture built under `tmp_path_factory`, and let each test assert
+only what is its own. For example, in `tests/vllm/test_tp_integration.py`,
+`rag_fake_tp1` builds the fake checkpoint and its TP=1 reference once for five
+tests, and each test makes only the TP=2 run that differs. When only some cases
+of a parametrized test need the fixture, look it up with
+`request.getfixturevalue(...)` inside those cases, so the others don't build it.
+
+**Start as few processes as you can.** A GPU test runs its CUDA work in a worker
+subprocess (see `tests/vllm/conftest.py` for why), and each one pays 10 to 30
+seconds to start Python, import vLLM and set up CUDA before doing any work. Run a
+whole inner test file in one subprocess, not one subprocess per class or test:
+`tests/shared/inner_suite.py` does this and still reports each inner class as its
+own wrapper test (see `tests/vllm/test_model_forward.py`).
+Booting a vLLM engine takes another 30 to 100 seconds: make one engine serve
+every prompt a file needs, and assert on its output in separate tests.
+
+**Keep the expensive variants few on PRs.** CUDA-graph (`full`) modes, TP=2 and
+PP=2, full model sizes and random seeds multiply the cost of everything else.
+PR runs need one representative of each; put the rest of the cross-product in
+the release tier, with the `release` marker. For randomized cases, two or three
+seeds on PRs are enough.
+
+**Mark a test that needs two GPUs.** A TP=2 or PP=2 test takes its marker and its
+skip together from `tests/shared/gpus.py`: `pytestmark = [*MULTI_GPU, ...]` for a
+file, `@multi_gpu` for one test. Don't write your own `device_count() < 2` skip.
+The `multi_gpu` marker is what lets a runner run those tests on both GPUs and
+split everything else into one-GPU shards; an unmarked two-GPU test lands in a
+one-GPU shard and silently skips.
+
+**Test each thing in one place.** A check that runs on CPU through the
+HuggingFace backend belongs in `tests/hf/` or `tests/composer/`, not repeated
+under `tests/vllm/`. A test that needs no GPU must not require one: build on
+`device="cpu"` and leave it unmarked. A test that does need one doesn't go in
+`tests/unit/`.
+
+**Stay safe to run in parallel.** A CPU test must pass under pytest-xdist
+(`pytest -n auto --dist loadfile`), the fast way to run the CPU suites. `loadfile` keeps a
+file on one worker, so a module-scoped fixture is still built once. Write to `tmp_path` or `tmp_path_factory`, never to a fixed
+path, and don't depend on the order tests run in.
 
 ## Sign off your commits (DCO)
 

@@ -12,8 +12,12 @@ A second compose puts a built-in (empty) adapter next to the LoRA and the probe.
 The plugin is visible only through its ``granite_switch.shadow_streams`` entry point
 (a dist-info on PYTHONPATH), so the compose process must discover it.
 
-A tiny random base carries the real granite-4.1-3b tokenizer, which the chat
-template needs, so the compose takes seconds. Requires the tokenizer files.
+A tiny random base carries the granite-4.1-3b tokenizer, which the chat template
+needs, so the compose takes seconds. On PRs the tokenizer is the fake's
+(tests/shared/model_sources.py): its tokenizer_config.json is captured from the
+real one, so the chat template and special tokens are the real ones, and "yes" and
+"no" keep their real ids. The release tier repeats the module
+with the tokenizer from the Hub.
 """
 
 import json
@@ -26,9 +30,9 @@ import torch
 import yaml
 from safetensors.torch import save_file
 
-pytestmark = pytest.mark.requires_model
+from tests.shared import model_sources
 
-TOKENIZER = "ibm-granite/granite-4.1-3b"
+_BASE_NAME = "granite-4.1-3b"
 _REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WIDTH = 8
 
@@ -50,9 +54,12 @@ def _plugin_site(root):
     return str(root / "site")
 
 
-@pytest.fixture(scope="module")
-def assets(tmp_path_factory):
-    """A tiny base with the real tokenizer, and the manifest's three entries."""
+@pytest.fixture(
+    scope="module",
+    params=model_sources.sources(real_marks=(pytest.mark.requires_model,)),
+)
+def assets(request, tmp_path_factory):
+    """A tiny base with the granite-4.1-3b tokenizer, and the manifest's entries."""
     from transformers import AutoConfig, AutoTokenizer
 
     from tests.shared.base_models import dims_from_config, write_tiny_granite_base
@@ -65,7 +72,9 @@ def assets(tmp_path_factory):
     )
 
     root = tmp_path_factory.mktemp("head_manifest")
-    tok = AutoTokenizer.from_pretrained(TOKENIZER)
+    tok = AutoTokenizer.from_pretrained(
+        model_sources.base_model(request.param, _BASE_NAME)
+    )
     base = write_tiny_granite_base(root / "base", vocab_size=len(tok))
     tok.save_pretrained(base)
     hidden = AutoConfig.from_pretrained(str(base)).hidden_size

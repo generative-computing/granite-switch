@@ -229,7 +229,6 @@ class TestUpstreamFileCopy:
 
 
 @pytest.mark.slow
-@pytest.mark.xdist_group("upstream_build_e2e")
 class TestBuiltInBuildE2E:
     """Full build E2E for Granite models with --built-in-adapters."""
 

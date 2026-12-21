@@ -8,8 +8,14 @@ parametrized over BLOCK_M so the tests remain valid as tiling changes.
 import pytest
 import torch
 
+# granite_switch.vllm imports vLLM, so without it this module is skipped rather
+# than failing collection. Only a missing vLLM skips: a broken import inside
+# granite_switch.vllm still fails.
+pytest.importorskip("vllm")
+
 import granite_switch.vllm.core.lora_kernel_meta as meta_mod
-from granite_switch.vllm.core.lora_kernel_meta import _compute_bitmasks_reference
+
+_compute_bitmasks_reference = meta_mod._compute_bitmasks_reference
 
 
 @pytest.fixture(params=[1, 8, 16, 32, 64])
