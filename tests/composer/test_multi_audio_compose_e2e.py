@@ -129,13 +129,11 @@ def _assert_consistent(output_dir):
     )
 
 
-@pytest.mark.xdist_group("multi_audio_compose_e2e")
 def test_multi_audio_compose_ships_a_consistent_control_lut(audio_multi):
     """The regression: this compose used to raise AttributeError."""
     _assert_consistent(audio_multi)
 
 
-@pytest.mark.xdist_group("multi_audio_compose_e2e")
 def test_multi_audio_checkpoint_loads_without_size_overrides(audio_multi):
     """The multi+audio checkpoint round-trips under a strict load.
 
@@ -246,7 +244,6 @@ def probe_checkpoint(request, tmp_path_factory):
     return enable_audio, _compose_probe(source, root, enable_audio=enable_audio)
 
 
-@pytest.mark.xdist_group("multi_audio_compose_e2e")
 def test_probe_checkpoint_loads_strictly_and_routes(probe_checkpoint):
     torch = pytest.importorskip("torch")
     from transformers import AutoTokenizer

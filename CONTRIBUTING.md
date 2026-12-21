@@ -190,7 +190,8 @@ under `tests/vllm/`. A test that needs no GPU must not require one: build on
 `tests/unit/`.
 
 **Stay safe to run in parallel.** A CPU test must pass under pytest-xdist
-(`pytest -n auto`), the fast way to run the CPU suites. Write to `tmp_path` or `tmp_path_factory`, never to a fixed
+(`pytest -n auto --dist loadfile`), the fast way to run the CPU suites. `loadfile` keeps a
+file on one worker, so a module-scoped fixture is still built once. Write to `tmp_path` or `tmp_path_factory`, never to a fixed
 path, and don't depend on the order tests run in.
 
 ## Sign off your commits (DCO)

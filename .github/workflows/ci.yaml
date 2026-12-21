@@ -141,12 +141,13 @@ jobs:
           # compose end-to-end runs on fake models, about a minute in parallel,
           # and this job is what covers them now. The one slow test that hits the
           # live Hub (TestRealHubMetadata) is also release, so it stays out.
-          # --dist loadgroup keeps each xdist_group (a module-scoped compose
-          # shared by its tests) on one worker, so it is built once, not once
-          # per worker. -s has no effect under xdist.
+          # --dist loadfile keeps each file on one worker, so a module- or
+          # class-scoped fixture (most often a compose shared by the file's
+          # tests) is built once, not once per worker. -s has no effect under
+          # xdist.
           uv run pytest tests/hf/ tests/composer/ \
             -m "not requires_model and not gpu and not deep and not release" \
-            -n auto --dist loadgroup -v --tb=short \
+            -n auto --dist loadfile -v --tb=short \
             --cov=granite_switch --cov-report=xml
 
       # Codecov merges this upload with test-cpu's for the same commit. Not a

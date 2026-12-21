@@ -114,7 +114,6 @@ def build_output(build):
 pytestmark = [pytest.mark.slow]
 
 
-@pytest.mark.xdist_group("compose_e2e")
 class TestBuildE2E:
     """Sanity checks on the output of a default build."""
 
