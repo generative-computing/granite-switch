@@ -96,7 +96,7 @@ jobs:
   # only on the GPU cluster, one test at a time, because serially they used up
   # the Actions CPU-minutes quota; Actions bills a runner's wall time, so four
   # workers on the runner's four cores cut the minutes as well as the wait
-  # (about 3 min locally with -n 4). One Python version: these suites test our
+  # (11-14 min per run on GitHub, coverage included). One Python version: these suites test our
   # code against transformers and torch, not the interpreter, and tests/unit/
   # already covers both versions. Both dependency groups, though: `dev` and
   # `dev-latest` pin different torch lines, the two the GPU legs test.
