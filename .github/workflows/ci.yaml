@@ -70,7 +70,8 @@ jobs:
           # long (slow), or are the expensive code-theory suite (deep) are
           # excluded.
           # tests/hf/ and tests/composer/ run in the test-cpu-hf-composer job
-          # below, once and in parallel, not on both Python versions.
+          # below, in parallel, once per dependency group (dev, dev-latest),
+          # not on both Python versions.
           uv run pytest tests/unit/ \
             -m "not requires_model and not gpu and not slow and not deep and not release" \
             -v -s --tb=short -x \
