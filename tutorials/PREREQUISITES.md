@@ -34,8 +34,7 @@ pip install "granite-switch[hf]"
 This includes:
 - `transformers` for model loading and generation
 - `torch` with CUDA support
-
-Composing models needs the `compose` extra as well: `pip install "granite-switch[hf,compose]"`.
+- Compose tools for model building
 
 ### vLLM Backend
 

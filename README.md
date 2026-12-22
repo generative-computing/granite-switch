@@ -45,9 +45,9 @@ pip install "granite-switch[vllm]"
 Other install options depending on your use case:
 
 ```bash
-pip install "granite-switch[compose]"          # Compose modular models
-pip install "granite-switch[hf]"               # HuggingFace inference
-pip install "granite-switch[hf,vllm,compose]"  # Both backends and the composer
+pip install "granite-switch[compose]"   # Compose modular models
+pip install "granite-switch[hf]"        # HuggingFace inference
+pip install "granite-switch[dev]"       # Everything
 ```
 
 Requires Python 3.11 – 3.13 and PyTorch 2.11+.
