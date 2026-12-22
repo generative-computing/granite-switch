@@ -637,6 +637,10 @@ class GraniteSwitchForCausalLM(
     # cannot see control tokens — audio requests would bypass adapters.
     requires_raw_input_tokens = True
 
+    # Set by the decoder interface's finalize_modules(): composed LoRA tensor name ->
+    # the module that owns its rows. Once set, load_weights() updates in place.
+    _adapter_update_targets = None
+
     @classmethod
     def get_placeholder_str(cls, modality: str, i: int):
         if modality.startswith("audio"):
@@ -863,5 +867,31 @@ class GraniteSwitchForCausalLM(
         SR does the unfused->fused fuse-at-load mapping and marks the absent
         shared-KV LoRA slices loaded. Each ends by finalizing the fused kernel
         state + registering per-module remap tables (was ``_finalize_fused_lora``).
+
+        Once the model is finalized, a later call (vLLM's layerwise reload, a
+        weight-transfer engine) is an in-place adapter update instead: see
+        :meth:`update_adapter_weights`.
         """
+        if self._adapter_update_targets is not None:
+            return self.update_adapter_weights(weights)
         return self.model.decoder_interface.load_weights(self, weights)
+
+    def update_adapter_weights(self, weights: Iterable[tuple[str, torch.Tensor]]):
+        """Overwrite adapter weights in place on the loaded, finalized model.
+
+        ``weights`` yields ``(name, tensor)`` pairs in the composed checkpoint's
+        names and shapes (``*.lora_A``, ``*.lora_B``, ``*.lora_A_slices.N``,
+        ``*.lora_B_slices.N``, ``*.cross_stream.lora_A/B``), full-size: each
+        tensor-parallel rank cuts its own shard. Any subset may be sent. Each
+        value is copied into the memory the kernels already read, so CUDA graphs
+        and compiled code stay valid, and outputs match a fresh load of the new
+        weights. Base weights cannot change. A LoRA row that was absent from a
+        module at load (zero there, and not in ``config.updatable_adapters``) can
+        only stay zero there. Checked tensor by tensor: an error leaves the
+        tensors before it written. Returns the names written.
+        """
+        if self._adapter_update_targets is None:
+            raise RuntimeError(
+                "update_adapter_weights() needs a loaded model: run load_weights() first."
+            )
+        return self.model.decoder_interface.update_weights(self, weights)

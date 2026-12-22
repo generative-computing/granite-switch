@@ -16,6 +16,13 @@ This project uses [semantic versioning](https://semver.org/).
   the transcript before it reaches the prompt. The default is `["<|nospeech|>"]`;
   `[]` (or `--asr-no-speech-marker ""`) removes nothing. See docs/AUDIO.md,
   *No-speech markers*.
+- **In-place adapter updates on a live vLLM server** (for RL weight sync). After the
+  first load, a later `load_weights()` call (or `update_adapter_weights()`) copies
+  new adapter weights into the memory the kernels already read, so CUDA graphs and
+  torch.compile stay valid and outputs match a fresh load. The new
+  `updatable_adapters` config field (settable with `--hf-overrides`) keeps the named
+  adapters in every fused module, even where their weights start at zero. See
+  docs/IN_PLACE_ADAPTER_UPDATES.md.
 
 ### Fixed
 

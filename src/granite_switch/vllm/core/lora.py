@@ -33,6 +33,11 @@ from granite_switch.vllm.core.lora_ops import (
     switch_lora_expand,
     switch_lora_expand_swiglu,
 )
+from granite_switch.vllm.core.lora_update import (
+    mark_updatable,
+    record_row_slots,
+    write_rows,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -296,12 +301,42 @@ class SwitchedLoRALinear(nn.Module):
 
         return weight_loader
 
-    def finalize_weights(self, adapter_ranks: list[int], block_n: int | None = None):
+    def write_lora_tensor(
+        self, kind: str, slice_idx: int, loaded_weight: torch.Tensor
+    ) -> None:
+        """Overwrite this module's LoRA rows in place, after finalize_weights().
+
+        ``loaded_weight`` is the full checkpoint-format lora_A (``kind="a"``) or
+        lora_B (``kind="b"``) of slice ``slice_idx``, as its weight_loader takes
+        it at load. It is cut to this rank's shard the same way, then copied into
+        the fused buffers' existing memory: nothing is allocated or re-registered,
+        and the layout is unchanged. See ``lora_update.write_rows`` for the checks.
+        """
+        assert self._finalized, "write_lora_tensor() needs finalize_weights() first"
+        slicer = self.slice_lora_a_weight if kind == "a" else self.slice_lora_b_weight
+        width = self.in_features if kind == "a" else self.output_slices[slice_idx]
+        write_rows(
+            self._row_slots,
+            kind,
+            slice_idx,
+            slicer(loaded_weight, slice_idx),
+            self.num_adapters,
+            width,
+            self.max_lora_rank,
+        )
+
+    def finalize_weights(
+        self,
+        adapter_ranks: list[int],
+        block_n: int | None = None,
+        updatable_rows=(),
+    ):
         """Convert checkpoint-format LoRA weights to fused kernel format.
 
         Called once after load_weights(). Builds w_ext, lora_B_merged, and
         the adapter index remap table. Handles both single-slice (S=1) and
-        multi-slice (S>1) layers through a unified code path.
+        multi-slice (S>1) layers through a unified code path. Also records where
+        each present LoRA row lives, so write_lora_tensor() can update it in place.
 
         TP assumption: lora_A/lora_B are sharded by even integer division of the
         in/out feature dim across tp_size (see slice_lora_a_weight / slice_lora_b_weight),
@@ -318,6 +353,9 @@ class SwitchedLoRALinear(nn.Module):
                            assignment (e.g. adapter 0 rank 16 here but rank 32
                            elsewhere).  Rank 0 or all-zero lora_A rows marks an
                            adapter as non-applicable to this module.
+            updatable_rows: LoRA rows to keep in this module even when their lora_A
+                           is all zero here, so a later in-place update has a place
+                           to write them (``updatable_adapters``).
         """
         if self._finalized:
             return
@@ -360,6 +398,7 @@ class SwitchedLoRALinear(nn.Module):
             nz = lora_A_all[s][:, 0, :, :].ne(0).any(dim=-1)
             applicable_t |= (nz & rank_mask).any(dim=1)
         applicable = applicable_t.tolist()  # single sync
+        mark_updatable(applicable, updatable_rows, adapter_ranks)
 
         # Build remap_table: global adapter_id (1-based) → kernel-local position
         # Non-applicable adapters map to 0 (base model, no LoRA contribution)
@@ -522,6 +561,12 @@ class SwitchedLoRALinear(nn.Module):
                 self._fused_bias = self.base_layer.bias.data
             else:
                 self._output_bias = self.base_layer.bias
+
+        # Where each present row's lora_A rows and lora_B block now live: views,
+        # not copies, so an in-place update writes the memory the kernels read.
+        self._row_slots = record_row_slots(
+            self.w_ext, N_total, self._lb_packed, tiers, self.output_slices
+        )
 
         # The checkpoint-format LoRA tensors (zero-padded to max_lora_rank) are now
         # packed into w_ext and the expand buffers. Release them rather than keep a

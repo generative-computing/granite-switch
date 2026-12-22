@@ -188,6 +188,16 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
                 injection site. Required when ``dual_stream`` is True; must be
                 ``None`` otherwise, since the site is not allocated at all.
 
+        In-place adapter updates (vLLM backend only):
+            updatable_adapters (List[str]): Names of LoRA adapters whose weights a
+                running vLLM server may overwrite in place, e.g. every step of RL
+                training. Each one keeps its full rank in every fused LoRA module,
+                even where its weights start at zero, so an update never changes
+                the layout. Usually set at serve time with
+                ``--hf-overrides '{"updatable_adapters": ["name"]}'``. Default
+                ``None``: no adapter is updatable and the layout is as before. See
+                docs/IN_PLACE_ADAPTER_UPDATES.md.
+
         **kwargs: Additional arguments passed to GraniteConfig.
     """
 
@@ -269,6 +279,8 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         # Shadow Residual (SR) parameters
         cross_stream_rank: int | None = None,
         dual_stream: bool = False,
+        # In-place adapter updates (vLLM): adapters whose weights a live server may replace
+        updatable_adapters: list[str] | None = None,
         # Shadow streams: what each shadow stream runs (see granite_switch.shadow_streams), and each
         # shadow stream's type
         shadow_streams: list[dict] | None = None,
@@ -526,6 +538,14 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
             if adapter_ranks is not None
             else None
         )
+
+        # Adapters a live vLLM server may update in place. Checked here and again
+        # where finalize resolves them, since --hf-overrides sets the field later.
+        self.updatable_adapters = updatable_adapters or None
+        if self.updatable_adapters:
+            from .shadow_streams.routing import updatable_lora_rows
+
+            updatable_lora_rows(self)
 
         # Decision adapters: the adapters /v1/systemone may read, each with the
         # prompt layout its io.yaml declares; decision_adapter is the default.

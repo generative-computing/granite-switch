@@ -30,6 +30,11 @@ from granite_switch.kernels import (
     promote_rank,
 )
 from granite_switch.vllm.core.lora_ops import switch_lora_shrink_expand
+from granite_switch.vllm.core.lora_update import (
+    mark_updatable,
+    record_row_slots,
+    write_rows,
+)
 
 
 class WCrossShunt(nn.Module):
@@ -67,7 +72,12 @@ class WCrossShunt(nn.Module):
         )
         self._finalized = False
 
-    def finalize_weights(self, adapter_ranks: list[int], block_n: int | None = None):
+    def finalize_weights(
+        self,
+        adapter_ranks: list[int],
+        block_n: int | None = None,
+        updatable_rows=(),
+    ):
         """Build the shrink-only fused kernel state from the loaded LoRA weights.
 
         ``adapter_ranks`` is the per-adapter cross rank (typically
@@ -75,7 +85,8 @@ class WCrossShunt(nn.Module):
         ``SwitchedLoRALinear.finalize_weights`` for a single slice (S=1,
         N_total = hidden_size) EXCEPT the base region is empty: ``w_ext_cross``
         is built from an empty ``[0, H]`` base, so shrink columns — and therefore
-        ``slice_col_r`` — start at 0.
+        ``slice_col_r`` — start at 0. ``updatable_rows`` stay present even when
+        all-zero, as in ``SwitchedLoRALinear.finalize_weights``.
         """
         if self._finalized:
             return
@@ -97,6 +108,7 @@ class WCrossShunt(nn.Module):
         rank_mask = torch.arange(max_rank, device=device)[None, :] < ranks_t[:, None]
         nz = lora_A[:, 0, :, :].ne(0).any(dim=-1)  # [NA, max_rank]
         applicable = (nz & rank_mask).any(dim=1).tolist()
+        mark_updatable(applicable, updatable_rows, adapter_ranks)
 
         applicable_adapters = [i for i in range(NA) if applicable[i]]
 
@@ -186,6 +198,11 @@ class WCrossShunt(nn.Module):
         )
         self.register_buffer("_lb_packed", lb_packed.contiguous(), persistent=False)
 
+        # Views onto each present row's place, for in-place updates (no base rows).
+        self._row_slots = record_row_slots(
+            self.w_ext_cross, 0, self._lb_packed, tiers, (H,)
+        )
+
         # The checkpoint-format tensors are now packed into w_ext_cross and
         # _lb_packed. Release them, as SwitchedLoRALinear.finalize_weights does,
         # rather than keep a second copy resident; the Parameters stay registered,
@@ -194,6 +211,25 @@ class WCrossShunt(nn.Module):
             p.requires_grad_(False)
             p.data = p.data.new_empty(0)
         self._finalized = True
+
+    def write_lora_tensor(
+        self, kind: str, slice_idx: int, loaded_weight: torch.Tensor
+    ) -> None:
+        """Overwrite the shunt's LoRA rows in place, after finalize_weights().
+
+        As ``SwitchedLoRALinear.write_lora_tensor``, without sharding: the shunt is
+        replicated, so every tensor-parallel rank takes the full tensor.
+        """
+        assert self._finalized, "write_lora_tensor() needs finalize_weights() first"
+        write_rows(
+            self._row_slots,
+            kind,
+            slice_idx,
+            loaded_weight,
+            self.num_adapters,
+            self.hidden_size,
+            self.cross_rank,
+        )
 
     def forward(self, h_base: torch.Tensor) -> torch.Tensor:
         """Shunt delta for the M base-half rows: ``[M, H]``, zero for base tokens."""

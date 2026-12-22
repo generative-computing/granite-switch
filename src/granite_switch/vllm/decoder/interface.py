@@ -37,6 +37,7 @@ from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from vllm.model_executor.models.utils import is_pp_missing_parameter
 
 from granite_switch.shadow_streams.checkpoint import HeadWeightLoader
+from granite_switch.shadow_streams.routing import updatable_lora_rows
 
 from ..core import (
     FusedLoRAKernelMeta,
@@ -75,6 +76,88 @@ _SR_SKIP_SUBSTRINGS = (
     "control_to_substitute_lut",
     ".cross_stream.base_layer.",
 )
+
+# The K/V slices of SR's fused qkv LoRA. SR does not adapt K/V, so they carry no
+# delta: the loader marks them loaded whether or not a checkpoint ships them.
+_SR_KV_LORA_SLICES = (
+    ".self_attn.qkv_proj.lora_A_slices.1",
+    ".self_attn.qkv_proj.lora_A_slices.2",
+    ".self_attn.qkv_proj.lora_B_slices.1",
+    ".self_attn.qkv_proj.lora_B_slices.2",
+)
+# Their lora_B is what keeps the delta at zero, so an update must leave it zero.
+# Their lora_A is written like any other: composed checkpoints carry non-zero K/V
+# lora_A, and over a zero lora_B it changes no output.
+_SR_KV_LORA_B_SLICES = tuple(s for s in _SR_KV_LORA_SLICES if ".lora_B_" in s)
+
+
+# --------------------------------------------------------------------------- #
+# In-place adapter updates
+#
+# After the first load_weights() has finalized the model, a later call updates
+# adapter weights in place instead (see docs/IN_PLACE_ADAPTER_UPDATES.md). Each
+# composed LoRA tensor name maps to the module that owns its rows; the module
+# copies the new values into its fused buffers' existing memory. The tensors
+# themselves are not looked up through the module: vLLM's layerwise reload swaps
+# a layer's parameters and buffers out between start and finish.
+# --------------------------------------------------------------------------- #
+def _update_targets(model, module_types) -> dict:
+    """``{composed tensor name: (module, "a" | "b", slice index)}`` for every LoRA tensor."""
+    targets = {}
+    for prefix, m in model.named_modules():
+        if not isinstance(m, module_types):
+            continue
+        slices = getattr(m, "num_slices", 1)
+        for kind, base in (("a", "lora_A"), ("b", "lora_B")):
+            if slices == 1:
+                targets[f"{prefix}.{base}"] = (m, kind, 0)
+            else:
+                for s in range(slices):
+                    targets[f"{prefix}.{base}_slices.{s}"] = (m, kind, s)
+    return targets
+
+
+def _update_adapter_tensors(model, weights, *, zero_only=()) -> set:
+    """Write each composed LoRA tensor in ``weights`` into the live model, in place.
+
+    Any subset of the adapter tensors may be given. A name containing one of
+    ``zero_only`` must be all zero and is skipped. Raises on anything else that
+    is not an adapter tensor (a base weight, a head, an unknown name), and on
+    values the fixed layout cannot hold (``lora_update.write_rows``).
+    """
+    targets = model._adapter_update_targets
+    written: set = set()
+    with torch.inference_mode():
+        for name, tensor in weights:
+            target = targets.get(name)
+            if target is not None:
+                if any(s in name for s in zero_only):
+                    if bool(tensor.ne(0).any()):
+                        raise ValueError(
+                            f"{name}: Shadow Residual does not adapt K/V, so this "
+                            "slice must stay zero."
+                        )
+                    continue
+                module, kind, slice_idx = target
+                module.write_lora_tensor(kind, slice_idx, tensor)
+                written.add(name)
+            elif any(s in name for s in _SR_SKIP_SUBSTRINGS):
+                continue  # regenerated from config, or the W-less shunt's zero base
+            elif is_pp_missing_parameter(name, model):
+                continue  # a layer on another pipeline stage
+            else:
+                raise ValueError(
+                    f"{name} is not an adapter tensor of this model. After the first "
+                    "load, load_weights() only updates adapter LoRA tensors "
+                    "(*.lora_A, *.lora_B, *.lora_A_slices.N, *.lora_B_slices.N, "
+                    "*.cross_stream.lora_A/B) in place; base weights and heads "
+                    "cannot change."
+                )
+    if written and torch.cuda.is_available():
+        # Return only once the copies have landed, whatever stream the next
+        # forward runs on.
+        torch.cuda.synchronize()
+    return written
 
 
 # --------------------------------------------------------------------------- #
@@ -290,6 +373,14 @@ class DecoderInterface(abc.ABC):
         ``model`` is the ``*ForCausalLM`` (so both ``.modules()`` and
         ``.model.lora_meta`` are reachable)."""
 
+    def update_weights(self, model, weights: Iterable[tuple[str, torch.Tensor]]) -> set:
+        """After the first load: write adapter LoRA tensors into the model in place.
+
+        Any subset may be given; nothing is audited or re-finalized. Returns the
+        names written.
+        """
+        return _update_adapter_tensors(model, weights)
+
     # ---- forward-time ----
     @abc.abstractmethod
     def enter_decoder_stack(self, hidden_states, residual):
@@ -402,9 +493,11 @@ class LoRADecoderInterface(DecoderInterface):
         adapter_ranks = getattr(config, "lora_row_ranks", None)
         if adapter_ranks is None:
             return
+        updatable = updatable_lora_rows(config)
         for module in model.modules():
             if isinstance(module, SwitchedLoRALinear):
-                module.finalize_weights(adapter_ranks)
+                module.finalize_weights(adapter_ranks, updatable_rows=updatable)
+        model._adapter_update_targets = _update_targets(model, (SwitchedLoRALinear,))
 
         # Assign sequential indices to all SwitchedLoRALinear modules and register
         # their remap tables so lora_meta can compute exact per-module bitmasks at
@@ -540,12 +633,7 @@ class SRDecoderInterface(DecoderInterface):
         # (lora_B is zero), so mark them loaded — vLLM's strict init check must
         # accept them whether or not a checkpoint ships them.
         for pname in params:
-            if (
-                ".self_attn.qkv_proj.lora_A_slices.1" in pname
-                or ".self_attn.qkv_proj.lora_A_slices.2" in pname
-                or ".self_attn.qkv_proj.lora_B_slices.1" in pname
-                or ".self_attn.qkv_proj.lora_B_slices.2" in pname
-            ):
+            if any(s in pname for s in _SR_KV_LORA_SLICES):
                 loaded.add(pname)
 
         loaded.update(heads.finish())
@@ -562,12 +650,16 @@ class SRDecoderInterface(DecoderInterface):
         cross_rank = int(getattr(config, "cross_stream_rank", 0) or 0)
         cross_ranks = [cross_rank] * config.num_lora_rows
 
+        updatable = updatable_lora_rows(config)
         sll = [m for m in model.modules() if isinstance(m, SwitchedLoRALinear)]
         for m in sll:
-            m.finalize_weights(adapter_ranks)
+            m.finalize_weights(adapter_ranks, updatable_rows=updatable)
         shunts = [m for m in model.modules() if isinstance(m, WCrossShunt)]
         for m in shunts:
-            m.finalize_weights(cross_ranks)
+            m.finalize_weights(cross_ranks, updatable_rows=updatable)
+        model._adapter_update_targets = _update_targets(
+            model, (SwitchedLoRALinear, WCrossShunt)
+        )
 
         # Shared _module_idx across BOTH the projections and the shunts, so the SR
         # kernel meta can index them by _module_idx in both the 2M and M-real layouts.
@@ -580,6 +672,10 @@ class SRDecoderInterface(DecoderInterface):
             model.model.lora_meta.register_remap_tables(
                 all_remap_tables, module_cfg_keys
             )
+
+    def update_weights(self, model, weights):
+        # SR's base stream is frozen and its K/V lora_B slices stay zero.
+        return _update_adapter_tensors(model, weights, zero_only=_SR_KV_LORA_B_SLICES)
 
     def enter_decoder_stack(self, hidden_states, residual):
         # First rank: a single embedding stream -> double it (base ++ adapter,

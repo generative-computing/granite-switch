@@ -123,6 +123,47 @@ def lora_row_lut(config) -> torch.Tensor:
     return lut
 
 
+def updatable_lora_rows(config) -> list[int]:
+    """The LoRA rows (0-based, ascending) of the adapters named in ``updatable_adapters``.
+
+    Those adapters keep a fixed place in every fused LoRA module, so a live vLLM
+    server can overwrite their weights in place (docs/IN_PLACE_ADAPTER_UPDATES.md).
+    vLLM's ``--hf-overrides`` sets the field on an already-built config, so it is
+    resolved and checked here, where finalize reads it, and not only at construction.
+    """
+    names = getattr(config, "updatable_adapters", None)
+    if not names:
+        return []
+    if isinstance(names, str):
+        raise ValueError(
+            f"updatable_adapters must be a list of adapter names, got the string {names!r}."
+        )
+    adapter_names = list(config.adapter_names or [])
+    specs = shadow_stream_specs(config)
+    row_of = {s: row for row, s in enumerate(lora_rows(config))}
+    rows = set()
+    for name in names:
+        if name not in adapter_names:
+            raise ValueError(
+                f"updatable_adapters names {name!r}, which is not an adapter of this "
+                f"checkpoint; its adapters are {adapter_names}."
+            )
+        shadow_stream = adapter_names.index(name) + 1
+        if specs[shadow_stream - 1].is_head or shadow_stream not in row_of:
+            raise ValueError(
+                f"updatable_adapters names {name!r}, a head shadow stream; only "
+                "LoRA adapters have weights that can be updated in place."
+            )
+        row = row_of[shadow_stream]
+        if not config.lora_row_ranks or config.lora_row_ranks[row] <= 0:
+            raise ValueError(
+                f"updatable_adapters names {name!r}, whose LoRA rank is 0; an "
+                "updatable adapter needs a rank to hold its weights."
+            )
+        rows.add(row)
+    return sorted(rows)
+
+
 def head_shadow_stream_mask(config) -> torch.Tensor:
     """``[num_adapters + 1]`` bool: which shadow stream indices are head shadow streams."""
     mask = torch.zeros(config.num_adapters + 1, dtype=torch.bool)

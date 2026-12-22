@@ -370,6 +370,27 @@ class TestShadowStreamEntries:
         assert legacy.num_lora_rows == 2
         assert shadow_stream_routing.lora_rows(legacy) == [1, 2]
 
+    @pytest.mark.parametrize(
+        "names, expected",
+        [
+            (["s3"], [1]),  # s2 is a head with no LoRA row, so s3 owns row 1
+            (["s3", "s1"], [0, 1]),
+            (["s2"], "a head shadow stream"),
+            (["nope"], "not an adapter of this checkpoint"),
+            ("s1", "must be a list"),
+        ],
+    )
+    def test_updatable_adapters_resolve_to_lora_rows(self, names, expected):
+        entries = [{"type": "lora"}, _probe(0), {"type": "lora"}]
+        if isinstance(expected, str):
+            with pytest.raises(ValueError, match=expected):
+                _config(entries, updatable_adapters=names)
+            return
+        # Set after construction, as vLLM's --hf-overrides does.
+        config = _config(entries)
+        config.updatable_adapters = names
+        assert shadow_stream_routing.updatable_lora_rows(config) == expected
+
 
 @pytest.mark.parametrize("token_id", [300, 999])
 def test_output_ids_are_checked_before_model_execution(token_id):
