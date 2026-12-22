@@ -1,8 +1,9 @@
 # In-place adapter updates (vLLM)
 
-A running Granite Switch vLLM server can take new weights for its adapters without
-a restart. This is meant for RL training, where a trainer pushes an adapter's
-weights into the inference server every step. The base model can't change.
+A running Granite Switch vLLM server can take new weights for chosen adapters
+without a restart. This is meant for RL training, where a trainer pushes an
+adapter's weights into the inference server every step. The base model can't
+change, and neither can adapters you didn't choose.
 
 ## Background: why it needs care
 
@@ -22,14 +23,13 @@ graphs reading the old memory.
    every fused module, even where their weights start at zero. Other adapters keep
    the layout their loaded weights give, as before.
 2. **Write-through.** Finalize records where each adapter's LoRA rows live in the
-   fused buffers. An update copies the new values there. Nothing is allocated, and
-   no buffer is replaced.
+   fused buffers. An update copies the new values of the `updatable_adapters` rows
+   there, and writes no other row. Nothing is allocated, and no buffer is replaced.
 3. **Later loads are updates.** The first `load_weights()` call loads and finalizes,
    as before. Any later call updates adapter tensors in place, and may carry any
-   subset of them. vLLM's weight-transfer engines pass each chunk they receive to
-   `load_weights()`, so they reach this path too. The update keeps its own
-   references to the fused buffers, because vLLM's layerwise reload swaps a
-   layer's tensors out while an update is in progress.
+   subset of them. The update keeps its own references to the fused buffers, since
+   vLLM's layerwise reload swaps a layer's tensors out while an update is in
+   progress.
 
 After an update, outputs match a server started fresh from the new weights.
 
@@ -41,8 +41,9 @@ Name the adapters at serve time:
 vllm serve <gs-model> --hf-overrides '{"updatable_adapters": ["my_rl_adapter"]}'
 ```
 
-Or set `updatable_adapters` in the checkpoint's config. Without it, adapters that
-are already present everywhere can still be updated.
+Or set `updatable_adapters` in the checkpoint's config. Only the adapters you
+name can change. Without the setting, none can: an update that would change any
+adapter's weights is refused.
 
 ## What to send
 
@@ -55,10 +56,16 @@ tensor-parallel rank cuts its own shard.
 | `…<module>.lora_B`, `…<module>.lora_B_slices.N` | `[lora_rows, 1, out, max_lora_rank]` |
 | `…cross_stream.lora_A` / `lora_B` (SR) | `[lora_rows, 1, cross_stream_rank, H]` / `[lora_rows, 1, H, cross_stream_rank]` |
 
-A tensor holds every LoRA row, so rows you aren't updating are rewritten with
-the values you send: send their current values, or zeros where they're absent.
-An adapter's LoRA row is its position among the LoRA adapters. Head shadow
-streams have no row.
+A tensor holds every LoRA row. The rows of every adapter in
+`updatable_adapters` are written, zeros included. The rows of other adapters are
+skipped: send zeros for them, or their current values. Anything else is refused,
+so an update can't overwrite an adapter you didn't list. An adapter's LoRA row is
+its position among the LoRA adapters. Head shadow streams have no row.
+
+**Listing several adapters.** Then every tensor must carry each listed adapter's
+intended values, because their rows are always written. For example, with
+`["a", "b"]` listed, a payload that updates only `a` and sends zeros for `b`
+wipes `b`. To update `a` alone, send `b`'s current values.
 
 From inside a vLLM worker, `model.update_adapter_weights(weights)` does the same as
 a later `load_weights(weights)` call.
@@ -68,6 +75,8 @@ a later `load_weights(weights)` call.
 Each of these raises, and that tensor writes nothing:
 
 - a name that isn't an adapter LoRA tensor: base weights, heads, unknown names;
+- new values for an adapter that isn't in `updatable_adapters`: anything other
+  than zeros or its current values;
 - non-zero values for an adapter in a module where it has no place: zero there at
   load, and not in `updatable_adapters`;
 - non-zero values past an adapter's rank, or a tensor of the wrong shape;
@@ -79,9 +88,16 @@ failure are already written.
 
 ## Notes
 
+- **Tested so far:** direct `load_weights()` and `update_adapter_weights()` calls
+  on a live engine. vLLM's weight-transfer engines (start, update, finish) pass each
+  chunk to `load_weights()` too, so they should reach the same path, but that cycle
+  is not tested yet. At finish, expect vLLM to warn "Failed to load weights" for
+  each layer: nothing goes through its own per-layer loaders, so it puts every
+  layer's original tensors back, and those already hold the new values.
 - Shadow Residual takes K/V only from its frozen base stream. An adapter update
-  doesn't change any cached K/V, so the prefix cache stays valid. Plain LoRA
-  models don't have this property: reset the prefix cache after an update.
+  doesn't change any cached K/V, so the prefix cache should stay valid. That
+  follows from the design and isn't tested yet; until it is, resetting the prefix
+  cache after an update is the safe choice. Plain LoRA models must reset it.
 - Pause generation during an update, as for any weight sync.
 - Adding or removing adapters, or changing a rank, still needs a re-compose and a
   restart.

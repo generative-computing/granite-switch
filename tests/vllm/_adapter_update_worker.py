@@ -7,13 +7,15 @@ Each mode runs in its own subprocess, so only one engine is resident::
         CPU, before any CUDA init: compose a tiny Shadow Residual checkpoint with
         two adapters, ``rl`` and ``other``, and write three variants of it:
         ``start`` (W1), ``fresh`` (W2: ``rl`` redrawn), ``zero`` (``rl`` all zero),
-        plus ``update.safetensors``: W2's LoRA tensors, in the composed names and
-        shapes, full stacks with only ``rl``'s row changed.
+        plus ``update.safetensors``: ``rl``'s new rows in the composed LoRA names
+        and shapes, every other row zero, as a trainer updating one adapter
+        sends them.
     serve <ckpt> <eager|compile|graphs> <tp> <update.safetensors|-> <out.json>
         GPU: serve ``ckpt`` with ``updatable_adapters=["rl"]``, generate for a base,
         an ``rl`` and an ``other`` prompt. Then, if given, load the update through
         the live model's load_weights() and generate again; then load ``ckpt``'s
-        own LoRA tensors back and generate a third time.
+        own LoRA tensors back (``other`` at its current values) and generate a
+        third time.
 """
 
 import functools
@@ -93,10 +95,17 @@ def compose(out_dir, out_path):
         t[RL_ROW] = 0
         return t
 
-    update = {n: redraw(t) for n, t in lora.items()}
-    save_file(update, str(out / "update.safetensors"))
+    def rl_only(t):
+        sent = torch.zeros_like(t)
+        sent[RL_ROW] = t[RL_ROW]
+        return sent
+
+    redrawn = {n: redraw(t) for n, t in lora.items()}
+    save_file(
+        {n: rl_only(t) for n, t in redrawn.items()}, str(out / "update.safetensors")
+    )
     for variant, tensors in (
-        ("fresh", update),
+        ("fresh", redrawn),
         ("zero", {n: zeroed(t) for n, t in lora.items()}),
     ):
         shutil.copytree(start, out / variant)

@@ -37,13 +37,14 @@ from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from vllm.model_executor.models.utils import is_pp_missing_parameter
 
 from granite_switch.shadow_streams.checkpoint import HeadWeightLoader
-from granite_switch.shadow_streams.routing import updatable_lora_rows
+from granite_switch.shadow_streams.routing import lora_rows, updatable_lora_rows
 
 from ..core import (
     FusedLoRAKernelMeta,
     LoRAContext,
     SwitchedLoRALinear,
 )
+from ..core.lora_update import RowUpdateError
 from .lora import (
     GraniteLoRAEmbeddedAttention,
     GraniteSwitchDecoderLayer,
@@ -97,12 +98,34 @@ _SR_KV_LORA_B_SLICES = tuple(s for s in _SR_KV_LORA_SLICES if ".lora_B_" in s)
 # After the first load_weights() has finalized the model, a later call updates
 # adapter weights in place instead (see docs/IN_PLACE_ADAPTER_UPDATES.md). Each
 # composed LoRA tensor name maps to the module that owns its rows; the module
-# copies the new values into its fused buffers' existing memory. The tensors
-# themselves are not looked up through the module: vLLM's layerwise reload swaps
-# a layer's parameters and buffers out between start and finish.
+# copies the rows of the adapters in updatable_adapters into its fused buffers'
+# existing memory, and checks that every other row is zero or unchanged. The
+# tensors themselves are not looked up through the module: vLLM's layerwise
+# reload swaps a layer's parameters and buffers out between start and finish.
 # --------------------------------------------------------------------------- #
-def _update_targets(model, module_types) -> dict:
-    """``{composed tensor name: (module, "a" | "b", slice index)}`` for every LoRA tensor."""
+@dataclass(frozen=True)
+class _UpdateTable:
+    """What an in-place update needs, built at finalize.
+
+    ``targets``: composed LoRA tensor name -> ``(module, "a" | "b", slice index)``.
+    ``row_names``: each LoRA row's adapter name, for error messages.
+    """
+
+    targets: dict
+    row_names: tuple
+
+
+def _lora_row_names(config) -> tuple:
+    """Each LoRA row's adapter name, in row order."""
+    names = list(getattr(config, "adapter_names", None) or [])
+    return tuple(
+        names[s - 1] if 0 < s <= len(names) else f"LoRA row {row}"
+        for row, s in enumerate(lora_rows(config))
+    )
+
+
+def _update_table(model, module_types, row_names) -> _UpdateTable:
+    """The update table for every module of ``module_types`` in ``model``."""
     targets = {}
     for prefix, m in model.named_modules():
         if not isinstance(m, module_types):
@@ -114,22 +137,24 @@ def _update_targets(model, module_types) -> dict:
             else:
                 for s in range(slices):
                     targets[f"{prefix}.{base}_slices.{s}"] = (m, kind, s)
-    return targets
+    return _UpdateTable(targets=targets, row_names=tuple(row_names))
 
 
 def _update_adapter_tensors(model, weights, *, zero_only=()) -> set:
-    """Write each composed LoRA tensor in ``weights`` into the live model, in place.
+    """Write the updatable adapters' rows of each composed LoRA tensor, in place.
 
-    Any subset of the adapter tensors may be given. A name containing one of
-    ``zero_only`` must be all zero and is skipped. Raises on anything else that
-    is not an adapter tensor (a base weight, a head, an unknown name), and on
-    values the fixed layout cannot hold (``lora_update.write_rows``).
+    Any subset of the adapter tensors may be given. Only the rows of adapters in
+    ``updatable_adapters`` are written; every other row must be zero or its current
+    values (``lora_update.write_rows``). A name containing one of ``zero_only``
+    must be all zero and is skipped. Raises on anything else that is not an
+    adapter tensor (a base weight, a head, an unknown name). Returns the names of
+    the tensors written.
     """
-    targets = model._adapter_update_targets
+    table = model._adapter_update
     written: set = set()
     with torch.inference_mode():
         for name, tensor in weights:
-            target = targets.get(name)
+            target = table.targets.get(name)
             if target is not None:
                 if any(s in name for s in zero_only):
                     if bool(tensor.ne(0).any()):
@@ -139,8 +164,21 @@ def _update_adapter_tensors(model, weights, *, zero_only=()) -> set:
                         )
                     continue
                 module, kind, slice_idx = target
-                module.write_lora_tensor(kind, slice_idx, tensor)
-                written.add(name)
+                try:
+                    rows = module.write_lora_tensor(kind, slice_idx, tensor)
+                except RowUpdateError as e:
+                    adapter = (
+                        table.row_names[e.row]
+                        if e.row < len(table.row_names)
+                        else f"LoRA row {e.row}"
+                    )
+                    raise ValueError(
+                        f"{name}: adapter {adapter!r} {e.problem}."
+                    ) from None
+                except ValueError as e:
+                    raise ValueError(f"{name}: {e}") from None
+                if rows:
+                    written.add(name)
             elif any(s in name for s in _SR_SKIP_SUBSTRINGS):
                 continue  # regenerated from config, or the W-less shunt's zero base
             elif is_pp_missing_parameter(name, model):
@@ -374,10 +412,10 @@ class DecoderInterface(abc.ABC):
         ``.model.lora_meta`` are reachable)."""
 
     def update_weights(self, model, weights: Iterable[tuple[str, torch.Tensor]]) -> set:
-        """After the first load: write adapter LoRA tensors into the model in place.
+        """After the first load: write the updatable adapters' LoRA rows in place.
 
-        Any subset may be given; nothing is audited or re-finalized. Returns the
-        names written.
+        Any subset of the LoRA tensors may be given; nothing is audited or
+        re-finalized. Returns the names written.
         """
         return _update_adapter_tensors(model, weights)
 
@@ -497,7 +535,9 @@ class LoRADecoderInterface(DecoderInterface):
         for module in model.modules():
             if isinstance(module, SwitchedLoRALinear):
                 module.finalize_weights(adapter_ranks, updatable_rows=updatable)
-        model._adapter_update_targets = _update_targets(model, (SwitchedLoRALinear,))
+        model._adapter_update = _update_table(
+            model, (SwitchedLoRALinear,), _lora_row_names(config)
+        )
 
         # Assign sequential indices to all SwitchedLoRALinear modules and register
         # their remap tables so lora_meta can compute exact per-module bitmasks at
@@ -657,8 +697,8 @@ class SRDecoderInterface(DecoderInterface):
         shunts = [m for m in model.modules() if isinstance(m, WCrossShunt)]
         for m in shunts:
             m.finalize_weights(cross_ranks, updatable_rows=updatable)
-        model._adapter_update_targets = _update_targets(
-            model, (SwitchedLoRALinear, WCrossShunt)
+        model._adapter_update = _update_table(
+            model, (SwitchedLoRALinear, WCrossShunt), _lora_row_names(config)
         )
 
         # Shared _module_idx across BOTH the projections and the shunts, so the SR

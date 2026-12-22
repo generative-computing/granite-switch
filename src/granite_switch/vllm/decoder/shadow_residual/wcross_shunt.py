@@ -202,6 +202,7 @@ class WCrossShunt(nn.Module):
         self._row_slots = record_row_slots(
             self.w_ext_cross, 0, self._lb_packed, tiers, (H,)
         )
+        self._updatable_rows = frozenset(updatable_rows)
 
         # The checkpoint-format tensors are now packed into w_ext_cross and
         # _lb_packed. Release them, as SwitchedLoRALinear.finalize_weights does,
@@ -214,15 +215,16 @@ class WCrossShunt(nn.Module):
 
     def write_lora_tensor(
         self, kind: str, slice_idx: int, loaded_weight: torch.Tensor
-    ) -> None:
-        """Overwrite the shunt's LoRA rows in place, after finalize_weights().
+    ) -> int:
+        """Overwrite the shunt's updatable LoRA rows in place, after finalize_weights().
 
         As ``SwitchedLoRALinear.write_lora_tensor``, without sharding: the shunt is
         replicated, so every tensor-parallel rank takes the full tensor.
         """
         assert self._finalized, "write_lora_tensor() needs finalize_weights() first"
-        write_rows(
+        return write_rows(
             self._row_slots,
+            self._updatable_rows,
             kind,
             slice_idx,
             loaded_weight,

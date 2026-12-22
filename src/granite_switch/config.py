@@ -191,12 +191,12 @@ class GraniteSwitchConfig(GraniteMoeHybridConfig):
         In-place adapter updates (vLLM backend only):
             updatable_adapters (List[str]): Names of LoRA adapters whose weights a
                 running vLLM server may overwrite in place, e.g. every step of RL
-                training. Each one keeps its full rank in every fused LoRA module,
-                even where its weights start at zero, so an update never changes
-                the layout. Usually set at serve time with
-                ``--hf-overrides '{"updatable_adapters": ["name"]}'``. Default
-                ``None``: no adapter is updatable and the layout is as before. See
-                docs/IN_PLACE_ADAPTER_UPDATES.md.
+                training; no other adapter's weights can change. Each one keeps its
+                full rank in every fused LoRA module, even where its weights start
+                at zero, so an update never changes the layout. Usually set at
+                serve time with ``--hf-overrides '{"updatable_adapters": ["name"]}'``.
+                Default ``None``: no adapter is updatable and the layout is as
+                before. See docs/IN_PLACE_ADAPTER_UPDATES.md.
 
         **kwargs: Additional arguments passed to GraniteConfig.
     """

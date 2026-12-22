@@ -3,15 +3,17 @@
 
 A tiny Shadow Residual checkpoint with two adapters, ``rl`` (updatable) and
 ``other``, is served; then ``rl``'s new weights are loaded into the live model
-through ``load_weights()``, the way an RL trainer's weight sync reaches it. For
-every case the outputs after the update must:
+through ``load_weights()``, the way an RL trainer's weight sync reaches it: the
+composed LoRA tensors with ``other``'s rows zero. For every case the outputs
+after the update must:
 
 * differ from before for ``rl``: the update reached the kernels, which stale
   CUDA graphs or compiled code would hide;
 * equal, exactly, a fresh engine started from the new weights;
 * stay bit-identical for the base prompt and the ``other`` adapter;
 * return exactly to the first outputs when a second update loads the starting
-  weights back, as every later RL step does.
+  weights back, as every later RL step does. That one sends ``other``'s current
+  values rather than zeros, which must be skipped too.
 
 Cases: eager; torch.compile without CUDA graphs (layout ints are compiled in);
 CUDA graphs; an ``rl`` that starts all zero (kept in the layout by

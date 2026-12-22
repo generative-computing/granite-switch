@@ -9,14 +9,32 @@ update copies new values into the views. The memory stays the same, so CUDA
 graphs and compiled code keep reading it, and the layout (which rows are present,
 at which rank) never changes: the module's tier counts and offsets stay valid.
 
-A row that finalize left out of a module (all-zero lora_A there, and not listed
-in ``updatable_adapters``) has no place to write to, so an update that gives it
-non-zero values is refused rather than dropped.
+Only the rows of adapters listed in ``updatable_adapters`` are written. A
+composed tensor carries every row, and a trainer that updates one adapter sends
+zeros for the others, so every other row must hold zeros or its current values:
+either way it is skipped, and anything else is refused rather than dropped. So is
+a non-zero value for a row that finalize left out of a module (all-zero lora_A
+there, and not updatable), which has no place to go.
 """
 
 from dataclasses import dataclass
 
 import torch
+
+
+class RowUpdateError(ValueError):
+    """A LoRA row's values an update cannot take; ``problem`` completes a sentence
+    that starts with the row (or its adapter's name)."""
+
+    def __init__(self, tensor: str, row: int, problem: str):
+        self.tensor, self.row, self.problem = tensor, row, problem
+        super().__init__(f"{tensor}: LoRA row {row} {problem}")
+
+
+_NOT_UPDATABLE = (
+    "is not in updatable_adapters, so its weights cannot change; list it there "
+    "(at serve time, e.g. with --hf-overrides) to update it"
+)
 
 
 @dataclass(frozen=True)
@@ -97,24 +115,29 @@ def record_row_slots(
 
 def write_rows(
     slots: dict[int, RowSlot],
+    updatable,
     kind: str,
     slice_idx: int,
     tensor: torch.Tensor,
     num_rows: int,
     width: int,
     max_rank: int,
-) -> None:
-    """Copy a checkpoint-format LoRA tensor's rows into their fused places.
+) -> int:
+    """Copy the updatable rows of a checkpoint-format LoRA tensor into their places.
 
     ``tensor`` has the composed checkpoint's shape, already sharded for this
     tensor-parallel rank: lora_A ``[num_rows, 1, max_rank, width]`` (``kind="a"``,
     ``width`` = K) or lora_B ``[num_rows, 1, width, max_rank]`` (``kind="b"``,
-    ``width`` = this slice's output size). Every row with a slot gets its first
-    ``min(max_rank, rank)`` rank rows (A) or columns (B) copied, as a fresh load
-    would pack them; any rest of the slot is the zero padding finalize added.
+    ``width`` = this slice's output size). Each row in ``updatable`` gets its first
+    ``min(max_rank, rank)`` rank rows (A) or columns (B) copied, zeros included, as
+    a fresh load would pack them; any rest of its slot is the zero padding finalize
+    added. Every other row must be all zero (not sent) or equal to its current
+    values, and is skipped.
 
-    Checks the whole tensor before writing any of it, and raises if a row without
-    a slot has non-zero values, or a row has non-zero values past its rank.
+    Checks the whole tensor before writing any of it. Raises ``ValueError`` for a
+    wrong shape, and ``RowUpdateError`` (naming the row) for values past a row's
+    rank, non-zero values for a row with no slot, or a change to a row that is not
+    updatable. Returns the rows written.
     """
     if kind not in ("a", "b"):
         raise ValueError(f"kind must be 'a' or 'b', got {kind!r}")
@@ -130,6 +153,15 @@ def write_rows(
             f"one entry per LoRA row), got {list(tensor.shape)}"
         )
 
+    def dest(slot):
+        n = min(max_rank, slot.rank)
+        return (
+            (slot.a[slice_idx][:n], n) if kind == "a" else (slot.b[slice_idx][:, :n], n)
+        )
+
+    def src(row, n):
+        return tensor[row, 0, :n] if kind == "a" else tensor[row, 0, :, :n]
+
     # [num_rows, max_rank]: which rank rows (A) / columns (B) hold a non-zero; one
     # host sync for the whole tensor.
     nonzero = (
@@ -137,25 +169,47 @@ def write_rows(
         if kind == "a"
         else tensor[:, 0].ne(0).any(dim=-2)
     ).tolist()
+    sent = []  # rows that are not updatable but carry values: must be unchanged
     for row, flags in enumerate(nonzero):
         slot = slots.get(row)
-        limit = slot.rank if slot is not None else 0
-        if any(flags[limit:]):
-            if slot is None:
-                raise ValueError(
-                    f"{name}: LoRA row {row} has non-zero values, but it is absent "
-                    "from this module (its weights were zero here at load, and it is "
-                    "not in updatable_adapters), so there is no place to write them."
+        if slot is None:
+            if any(flags):
+                raise RowUpdateError(
+                    name,
+                    row,
+                    "has non-zero values for a module where it has no place (its "
+                    f"weights were zero here at load) and {_NOT_UPDATABLE}",
                 )
-            raise ValueError(
-                f"{name}: LoRA row {row} has non-zero values past its rank "
-                f"{slot.rank} in this module."
+            continue
+        if any(flags[slot.rank :]):
+            raise RowUpdateError(
+                name,
+                row,
+                f"has non-zero values past its rank {slot.rank} in this module",
             )
+        if row not in updatable and any(flags):
+            sent.append(row)
 
-    for row, slot in slots.items():
-        n = min(max_rank, slot.rank)
-        src = tensor[row, 0]
-        if kind == "a":
-            slot.a[slice_idx][:n].copy_(src[:n])
-        else:
-            slot.b[slice_idx][:, :n].copy_(src[:, :n])
+    if sent:
+        # Compared as they would be stored: cast to the fused dtype, on its device.
+        unchanged = []
+        for row in sent:
+            view, n = dest(slots[row])
+            unchanged.append(view.eq(src(row, n).to(view.device, view.dtype)).all())
+        for row, same in zip(sent, torch.stack(unchanged).tolist()):
+            if not same:
+                raise RowUpdateError(
+                    name,
+                    row,
+                    f"{_NOT_UPDATABLE}; send zeros or its current values for it",
+                )
+
+    written = 0
+    for row in sorted(updatable):
+        slot = slots.get(row)
+        if slot is None:
+            continue
+        view, n = dest(slot)
+        view.copy_(src(row, n))
+        written += 1
+    return written

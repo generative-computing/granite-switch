@@ -303,20 +303,23 @@ class SwitchedLoRALinear(nn.Module):
 
     def write_lora_tensor(
         self, kind: str, slice_idx: int, loaded_weight: torch.Tensor
-    ) -> None:
-        """Overwrite this module's LoRA rows in place, after finalize_weights().
+    ) -> int:
+        """Overwrite this module's updatable LoRA rows in place, after finalize_weights().
 
         ``loaded_weight`` is the full checkpoint-format lora_A (``kind="a"``) or
         lora_B (``kind="b"``) of slice ``slice_idx``, as its weight_loader takes
-        it at load. It is cut to this rank's shard the same way, then copied into
-        the fused buffers' existing memory: nothing is allocated or re-registered,
-        and the layout is unchanged. See ``lora_update.write_rows`` for the checks.
+        it at load. It is cut to this rank's shard the same way, then the rows of
+        ``updatable_rows`` are copied into the fused buffers' existing memory:
+        nothing is allocated or re-registered, and the layout is unchanged. See
+        ``lora_update.write_rows`` for the rule on other rows and the checks.
+        Returns the rows written.
         """
         assert self._finalized, "write_lora_tensor() needs finalize_weights() first"
         slicer = self.slice_lora_a_weight if kind == "a" else self.slice_lora_b_weight
         width = self.in_features if kind == "a" else self.output_slices[slice_idx]
-        write_rows(
+        return write_rows(
             self._row_slots,
+            self._updatable_rows,
             kind,
             slice_idx,
             slicer(loaded_weight, slice_idx),
@@ -355,7 +358,8 @@ class SwitchedLoRALinear(nn.Module):
                            adapter as non-applicable to this module.
             updatable_rows: LoRA rows to keep in this module even when their lora_A
                            is all zero here, so a later in-place update has a place
-                           to write them (``updatable_adapters``).
+                           to write them (``updatable_adapters``). Only these rows
+                           are ever written by write_lora_tensor().
         """
         if self._finalized:
             return
@@ -567,6 +571,7 @@ class SwitchedLoRALinear(nn.Module):
         self._row_slots = record_row_slots(
             self.w_ext, N_total, self._lb_packed, tiers, self.output_slices
         )
+        self._updatable_rows = frozenset(updatable_rows)
 
         # The checkpoint-format LoRA tensors (zero-padded to max_lora_rank) are now
         # packed into w_ext and the expand buffers. Release them rather than keep a

@@ -19,9 +19,11 @@ This project uses [semantic versioning](https://semver.org/).
 - **In-place adapter updates on a live vLLM server** (for RL weight sync). After the
   first load, a later `load_weights()` call (or `update_adapter_weights()`) copies
   new adapter weights into the memory the kernels already read, so CUDA graphs and
-  torch.compile stay valid and outputs match a fresh load. The new
-  `updatable_adapters` config field (settable with `--hf-overrides`) keeps the named
-  adapters in every fused module, even where their weights start at zero. See
+  torch.compile stay valid and outputs match a fresh load. Only the adapters named
+  in the new `updatable_adapters` config field (settable with `--hf-overrides`) are
+  written; they keep a place in every fused module, even where their weights start
+  at zero. Rows of other adapters must arrive as zeros or their current values, and
+  are skipped. vLLM's weight-transfer cycle isn't tested with this yet. See
   docs/IN_PLACE_ADAPTER_UPDATES.md.
 
 ### Fixed

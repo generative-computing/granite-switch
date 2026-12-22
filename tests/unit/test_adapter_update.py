@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """In-place adapter updates into the fused LoRA layout (vLLM backend), on CPU.
 
-An update after finalize must leave every fused buffer exactly as a fresh load of
-the new weights would build it, in the same memory, with the layout unchanged.
-Checked for each fused module kind: single slice (o_proj), gate/up with the fused
-SwiGLU, qkv, and SR's cross-stream shunt. Also the refusals, and how a model
-routes composed tensor names to modules.
+An update after finalize writes only the rows of updatable adapters, and must
+leave every fused buffer exactly as a fresh load of the new weights would build
+it, in the same memory, with the layout unchanged. Checked for each fused module
+kind: single slice (o_proj), gate/up with the fused SwiGLU, qkv, and SR's
+cross-stream shunt. Also the refusals, and how a model routes composed tensor
+names to modules.
 
 Finalize and the writes are plain torch, so this needs vLLM installed but no GPU.
 The GPU behaviour (CUDA graphs, compile, TP) is in
@@ -69,11 +70,14 @@ def _params(layer):
 
 
 def _weights(layer, rows, seed):
-    """Composed-checkpoint tensors for ``layer``: ``rows`` filled at their rank."""
+    """Composed-checkpoint tensors for ``layer``: ``rows`` filled at their rank.
+
+    float32, as composed checkpoints are: the bfloat16 model rounds them at load.
+    """
     g = torch.Generator().manual_seed(seed)
     out = []
     for kind, _, p in _params(layer):
-        t = torch.zeros(p.shape, dtype=p.dtype)
+        t = torch.zeros(p.shape)
         for row in rows:
             r = RANKS[row]
             fill = t[row, 0, :r] if kind == "a" else t[row, 0, :, :r]
@@ -82,12 +86,12 @@ def _weights(layer, rows, seed):
     return out
 
 
-def _finalized(kind, weights):
+def _finalized(kind, weights, updatable=UPDATABLE):
     layer = _make(kind)
     for (_, _, p), t in zip(_params(layer), weights):
         getattr(p, "weight_loader", lambda p, w: p.data.copy_(w))(p, t)
     ranks = [MAX_RANK] * len(RANKS) if kind == "shunt" else RANKS
-    layer.finalize_weights(ranks, updatable_rows=UPDATABLE)
+    layer.finalize_weights(ranks, updatable_rows=updatable)
     return layer
 
 
@@ -97,17 +101,24 @@ def _fused(layer):
     return {n: getattr(layer, n) for n in names}
 
 
+@pytest.mark.parametrize("payload", ["one_adapter", "full"])
 @pytest.mark.parametrize("kind", list(SLICES))
-def test_update_in_place_matches_a_fresh_load(kind):
+def test_update_in_place_matches_a_fresh_load(kind, payload):
+    """Only the updatable row changes, whether the other rows come as zeros (what
+    a trainer updating one adapter sends) or as their current values."""
     layer = _make(kind)
     w1 = _weights(layer, rows=[0, 2], seed=2)  # row 1 updatable but zero at load
-    w2 = _weights(layer, rows=[0, 1, 2], seed=3)  # row 3 stays zero: absent
+    new = _weights(layer, rows=[1], seed=3)  # row 3 stays zero: absent
+    w2 = [a + b for a, b in zip(w1, new)]  # disjoint rows
     live, fresh = _finalized(kind, w1), _finalized(kind, w2)
     ptrs = {n: t.data_ptr() for n, t in _fused(live).items()}
     layout = (live._na, live._num_applicable)
 
-    for (k, s, _), t in zip(_params(live), w2):
-        live.write_lora_tensor(k, s, t)
+    # In float32, so "full" re-sends other rows' values only as loaded (rounded
+    # to bfloat16): the check that they are unchanged must compare as stored.
+    sent = new if payload == "one_adapter" else w2
+    for (k, s, _), t in zip(_params(live), sent):
+        assert live.write_lora_tensor(k, s, t) == 1  # row 1 only
 
     for name, expected in _fused(fresh).items():
         assert torch.equal(_fused(live)[name], expected), name
@@ -120,25 +131,47 @@ def test_update_in_place_matches_a_fresh_load(kind):
 @pytest.mark.parametrize(
     "case, match",
     [
-        ("absent_row", "absent from this module"),
+        (
+            "absent_row",
+            "LoRA row 3 has non-zero values for a module where it has no place",
+        ),
         ("past_rank", "past its rank 16"),
+        ("changed_row", "LoRA row 0 is not in updatable_adapters"),
         ("shape", r"must be \[4, 1, 32, 64\]"),
     ],
 )
-def test_update_refuses_what_the_layout_cannot_hold(case, match):
-    live = _finalized("o_proj", _weights(_make("o_proj"), rows=[0, 2], seed=2))
+def test_update_refuses_what_it_cannot_take(case, match):
+    w1 = _weights(_make("o_proj"), rows=[0, 2], seed=2)
+    live = _finalized("o_proj", w1)
     before = live.w_ext.clone()
     a = torch.zeros(len(RANKS), 1, MAX_RANK, K)
-    a[0, 0, 0, 0] = 1.0  # a valid write that must not land either
+    a[1, 0, 0, 0] = 1.0  # a valid write to the updatable row, that must not land
     if case == "absent_row":
         a[3, 0, 0, 0] = 1.0
     elif case == "past_rank":
-        a[0, 0, 20, 0] = 1.0  # row 0 sits in the 16 tier
+        a[1, 0, 20, 0] = 1.0  # row 1 sits in the 16 tier
+    elif case == "changed_row":
+        a[0] = w1[0][0]
+        a[0, 0, 0, 0] += 1.0  # row 0 is present, but not updatable
     else:
         a = torch.zeros(len(RANKS), 1, MAX_RANK, K + 32)
     with pytest.raises(ValueError, match=match):
         live.write_lora_tensor("a", 0, a)
     assert torch.equal(live.w_ext, before)  # checked before anything is written
+
+
+def test_without_updatable_adapters_nothing_changes():
+    w1 = _weights(_make("o_proj"), rows=[0, 2], seed=2)
+    live = _finalized("o_proj", w1, updatable=())
+    before = live.w_ext.clone()
+    # Current values, or zeros (nothing sent): accepted, and nothing is written.
+    assert live.write_lora_tensor("a", 0, w1[0]) == 0
+    assert live.write_lora_tensor("a", 0, torch.zeros_like(w1[0])) == 0
+    changed = w1[0].clone()
+    changed[0, 0, 0, 0] += 1.0
+    with pytest.raises(ValueError, match="LoRA row 0 is not in updatable_adapters"):
+        live.write_lora_tensor("a", 0, changed)
+    assert torch.equal(live.w_ext, before)
 
 
 class _Layer(nn.Module):
@@ -159,18 +192,18 @@ def test_sr_update_routes_composed_names_to_modules():
     ):
         ranks = [MAX_RANK] * len(RANKS) if isinstance(m, WCrossShunt) else RANKS
         m.finalize_weights(ranks, updatable_rows=UPDATABLE)
-    model._adapter_update_targets = interface._update_targets(
-        model, (SwitchedLoRALinear, WCrossShunt)
+    model._adapter_update = interface._update_table(
+        model, (SwitchedLoRALinear, WCrossShunt), ("other", "rl", "c", "d")
     )
     sr = interface.SRDecoderInterface()
     p = "model.layers.0."
     qkv = p + "self_attn.qkv_proj."
 
-    def lora(kind, width):
+    def lora(kind, width, row=1):
         t = torch.zeros(
             len(RANKS), 1, *((MAX_RANK, width) if kind == "a" else (width, MAX_RANK))
         )
-        t[1, 0, 0, 0] = 0.5
+        t[row, 0, 0, 0] = 0.5
         return t
 
     written = sr.update_weights(
@@ -192,6 +225,9 @@ def test_sr_update_routes_composed_names_to_modules():
     }
     with pytest.raises(ValueError, match="does not adapt K/V"):
         sr.update_weights(model, [(qkv + "lora_B_slices.2", lora("b", 32))])
+    # Errors name the adapter, by its LoRA row.
+    with pytest.raises(ValueError, match="adapter 'other' .*not in updatable_adapters"):
+        sr.update_weights(model, [(p + "cross_stream.lora_B", lora("b", K, row=0))])
     for name in (qkv + "base_layer.weight", p + "nope"):
         with pytest.raises(ValueError, match="is not an adapter tensor"):
             sr.update_weights(model, [(name, torch.zeros(1))])
