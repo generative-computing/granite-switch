@@ -1,13 +1,13 @@
 # io.yaml for the example prompt-injection adapter in
-# tutorials/guides/build_your_own_adapter.md. The training data, the composed model and
-# Mellea all read the adapter's prompt contract from this one file.
+# tutorials/guides/build_your_own_adapter.md. The training data and the composed model
+# take the adapter's prompt contract from this one file.
 
 # Must match the adapter's directory name (<name>/<base-model>/<alora|lora>/).
 name: prompt_injection
 # Model name to send in the request, or null to keep the request's own.
 model: ~
-# JSON schema of the adapter's output. Mellea passes it to vLLM as a structured-output
-# constraint, so the output always parses.
+# JSON schema of the adapter's output. Runtimes such as Mellea pass it to vLLM as a
+# structured-output constraint, so the output always parses.
 response_format: |
   {
     "type": "object",

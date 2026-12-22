@@ -52,7 +52,7 @@ python train_adapter.py \
     --output-dir ./my-adapters
 ```
 
-`train_adapter.py` renders each row with the base model's chat template, as inference does, and puts the loss on the answer and its end-of-turn token only. It refuses rows that lack the invocation string, and writes the adapter with its `io.yaml`. On an Apple M1 Max, training takes about 25 minutes; on a CUDA GPU it runs in bf16.
+`train_adapter.py` renders each row with the base model's chat template, as inference does, and puts the loss on the answer and its end-of-turn token only. It refuses rows that lack the invocation string, and writes the adapter with its `io.yaml`. Training takes about 25 minutes on an Apple M1 Max, and about 4 minutes in bf16 on an NVIDIA A100.
 
 Save the trained adapter under the library-style layout the composer expects for a local adapter — `<adapter_name>/<target_model>/<technology>/` — for example, `./my-adapters/prompt_injection/granite-4.1-3b/alora/` for an aLoRA adapter, or `.../lora/` for a LoRA adapter. `train_adapter.py` writes this layout for you.
 
@@ -80,14 +80,11 @@ Rank (`r`) and scaling (`lora_alpha`) may vary across adapters: the composer zer
 
 ## Step 2: Create Adapter Configuration
 
-The compose system auto-discovers adapters using an `io.yaml` file alongside the adapter weights. At minimum, `io.yaml` declares the adapter's name, plus the three fields Mellea requires (each may be `~`):
+The compose system auto-discovers adapters using an `io.yaml` file alongside the adapter weights. At minimum, `io.yaml` declares the adapter's name:
 
 ```yaml
 # ./my-adapters/prompt_injection/granite-4.1-3b/alora/io.yaml
 name: prompt_injection
-model: ~
-response_format: ~
-transformations: ~
 ```
 
 Keep `name` equal to the adapter's directory name: the composer takes the adapter name, and its control token, from the directory.
@@ -99,7 +96,7 @@ Production adapters typically carry additional fields consumed by higher-level r
 `io.yaml` does not change the adapter's weights, but how the adapter is called depends on it:
 
 - **The composer** discovers adapters by their `io.yaml`, copies it into the composed model as `io_configs/<adapter_name>/io.yaml`, and lists it in `adapter_index.json`.
-- **Mellea** reads it to call the adapter. It appends `instruction` as a new user turn, filling `{placeholders}` with Python `str.format` (so write a literal brace as `{{` or `}}`). It also constrains the output to `response_format`, applies `transformations`, and sends `parameters`. It rejects unknown top-level fields.
+- **Mellea** reads it to call IBM's library adapters. It appends `instruction` as a new user turn, filling `{placeholders}` with Python `str.format` (so write a literal brace as `{{` or `}}`). It also constrains the output to `response_format`, applies `transformations`, and sends `parameters`. Mellea does not call custom adapters yet (see the note in Step 4); for your own adapter, these fields record its prompt and output contract.
 - **Training** must use the same `instruction`, or the adapter is trained on one prompt and called with another. `prepare_data.py` reads it from `io.yaml`. For a tag-invoked aLoRA, the instruction starts with the invocation string.
 
 The running example's [`io.yaml`](../scripts/byoa/io.yaml) explains each field in its comments, and is a template for a new adapter.
@@ -203,7 +200,7 @@ The base model's tokenizer and generation assets (`generation_config.json`, `mer
 
 ## Step 4: Use the Composed Model
 
-> **Note:** To call your adapter through [Mellea](https://github.com/generative-computing/mellea), see [Bring Your Own Adapter with Mellea](mellea_build_your_own_adapter.md); Mellea appends the `io.yaml` instruction for you. The examples below use the chat template directly, so they append it themselves.
+> **Note:** Custom (BYOA) adapters are not supported by [Mellea](https://github.com/generative-computing/mellea). Mellea only supports the official IBM Granite Library adapters. To invoke your custom adapters, use the chat template directly as shown below.
 
 ### With HuggingFace
 
@@ -279,6 +276,8 @@ On the running example's 116 test rows (Apple M1 Max, bf16):
 adapter    accuracy: 112/116 = 96.6%
 base model accuracy: 66/116 = 56.9%
 ```
+
+A run on an NVIDIA A100, which trained its own copy, gave 113/116 (97.4%) with the adapter, both here and through vLLM, and the same 66/116 for the base model.
 
 ## Next Steps
 
