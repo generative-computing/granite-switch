@@ -15,7 +15,7 @@ Setup requirements for running Granite Switch tutorials.
 
 ### Python Version
 
-Python 3.10+ is required.
+Python 3.11 – 3.13 is required.
 
 ### Base Installation
 
@@ -34,7 +34,8 @@ pip install "granite-switch[hf]"
 This includes:
 - `transformers` for model loading and generation
 - `torch` with CUDA support
-- Compose tools for model building
+
+Composing models needs the `compose` extra as well: `pip install "granite-switch[hf,compose]"`.
 
 ### vLLM Backend
 

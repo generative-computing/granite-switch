@@ -1,0 +1,9 @@
+# Tested package versions for the Bring Your Own Adapter recipe
+# (tutorials/guides/build_your_own_adapter.md). Python 3.11 - 3.13.
+#
+# granite-switch pins transformers itself (>=5.16,<=5.17.0). torch is left to you:
+# install the build that matches your CUDA version first (tested with torch 2.16.0).
+granite-switch[hf,compose]==0.1.2
+peft==0.22.0
+datasets==5.2.0
+accelerate==1.16.0
